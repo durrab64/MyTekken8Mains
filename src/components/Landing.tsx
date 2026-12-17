@@ -98,7 +98,7 @@ export default function Landing() {
 
   return (
     <section className="landing" aria-labelledby="landing-title">
-      <div className="landing-hero">
+      <div className="landing-hero" data-fx-visibility="hero">
         <div className="landing-hero-copy">
           <p className="eyebrow landing-eyebrow">SLEDGE · PERSONAL ROSTER</p>
           <h1 id="landing-title" className="landing-title">
@@ -162,7 +162,19 @@ export default function Landing() {
                     touchRef.current = false;
                   }}
                 >
-                  <img src={character.image} alt="" loading="lazy" decoding="async" />
+                  <picture>
+                    <source
+                      srcSet={character.image.replace('.png', '.webp')}
+                      type="image/webp"
+                    />
+                    <img
+                      src={character.image}
+                      alt=""
+                      loading={character.id === 'dragunov' ? 'eager' : 'lazy'}
+                      decoding="async"
+                      fetchPriority={character.id === 'dragunov' ? 'high' : undefined}
+                    />
+                  </picture>
                   <span className="landing-card-label">
                     <span className="landing-card-index">{character.index}</span>
                     <span className="landing-card-name">

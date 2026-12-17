@@ -234,7 +234,10 @@ export default function Roster() {
       <div className="roster-grid" ref={gridRef} onKeyDown={onKeyDown}>
         {jin && (
           <a className={`roster-entry roster-entry--feature${visibleIds.has(jin.id) ? '' : ' entry-hidden'}`} href={`#${jin.id}`}>
-            <img className="entry-art" src={jin.image} alt={jin.imageAlt} width={800} height={941} loading="lazy" decoding="async" />
+          <picture>
+            <source srcSet={jin.image.replace('.png', '.webp')} type="image/webp" />
+            <img className="entry-art" src={jin.image} alt={jin.imageAlt} width={800} height={941} loading="eager" decoding="async" fetchPriority="high" />
+          </picture>
             <span className="entry-info">
               <span className="status-badge" data-status={jin.status}>{jin.statusLabel}</span>
               <span className="entry-index">{jin.index}</span>
@@ -247,7 +250,10 @@ export default function Roster() {
           <div className="roster-side">
             {side.map((character) => (
               <a key={character.id} className={`roster-entry roster-entry--row${visibleIds.has(character.id) ? '' : ' entry-hidden'}`} href={`#${character.id}`}>
+              <picture>
+                <source srcSet={character.image.replace('.png', '.webp')} type="image/webp" />
                 <img className="entry-art" src={character.image} alt={character.imageAlt} width={800} height={941} loading="lazy" decoding="async" />
+              </picture>
                 <span className="entry-info">
                   <span className="status-badge" data-status={character.status}>{character.statusLabel}</span>
                   <span className="entry-index">{character.index}</span>

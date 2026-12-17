@@ -32,14 +32,18 @@ export default function Hero({ activeId }: { activeId: CharacterId }) {
 
       <div className="hero-inner">
         <div className="hero-artwork">
-          <img
-            src={character.image}
-            alt={character.imageAlt}
-            width={800}
-            height={941}
-            loading="eager"
-            decoding="async"
-          />
+          <picture>
+            <source srcSet={character.image.replace('.png', '.webp')} type="image/webp" />
+            <img
+              src={character.image}
+              alt={character.imageAlt}
+              width={800}
+              height={941}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+            />
+          </picture>
         </div>
 
         <div className="hero-formation" data-fx-region="hero">

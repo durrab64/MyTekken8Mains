@@ -1,0 +1,957 @@
+﻿{
+ "runCount": 18,
+ "summary": {
+  "d1-desktop-standard": {
+   "median": {
+    "score": 78,
+    "fcp": 1033.5706500000001,
+    "lcp": 1156.8429999999998,
+    "si": 1789.2395129373426,
+    "tbt": 102.40364999999974,
+    "cls": 0.01661050847345074,
+    "tti": 1386.252,
+    "byteKiB": 899.4453125,
+    "reqCount": 14,
+    "mainThreadMs": 1833
+   },
+   "raw": {
+    "score": [
+     74,
+     93,
+     78
+    ],
+    "fcp": [
+     868.434,
+     1033.5706500000001,
+     1808.7055500000001
+    ],
+    "lcp": [
+     1156.8429999999998,
+     1154.4436249999999,
+     2053.8091000000004
+    ],
+    "si": [
+     1789.2395129373426,
+     1750.2757587403144,
+     2449.780491252193
+    ],
+    "tbt": [
+     459.818,
+     102.40364999999974,
+     0
+    ],
+    "cls": [
+     0.01661050847345074,
+     0.01237062792505066,
+     0.01661050847345074
+    ],
+    "tti": [
+     1386.252,
+     1204.6571399999998,
+     2078.3194550000003
+    ],
+    "byteKiB": [
+     899.4453125,
+     899.4453125,
+     899.4453125
+    ],
+    "reqCount": [
+     14,
+     14,
+     14
+    ],
+    "mainThreadMs": [
+     2334,
+     1833,
+     1752
+    ]
+   },
+   "lcpElements": [
+    "div.landing-deck > a.landing-card > picture > img"
+   ],
+   "lcpBreakdownMedian": {
+    "timeToFirstByte": 6.705,
+    "resourceLoadDelay": 1605.668,
+    "resourceLoadDuration": 9.768,
+    "elementRenderDelay": 1633.741
+   },
+   "mtMedian": {
+    "scriptEvaluation": 1557,
+    "other": 237,
+    "styleLayout": 95,
+    "parseHTML": 2,
+    "paintCompositeRender": 13,
+    "scriptParseCompile": 1
+   },
+   "shiftSelectors": [
+    "main#top > section.landing > div.landing-hero > div.landing-hero-copy"
+   ],
+   "byExtKiB": {
+    "other": 3,
+    "js": 67,
+    "css": 9,
+    "woff2": 43,
+    "webp": 778,
+    "svg": 1
+   },
+   "topReq": [
+    {
+     "url": "assets/images/fullbody/lars_fullbody.webp",
+     "kib": 192
+    },
+    {
+     "url": "assets/images/fullbody/claudio_fullbody.webp",
+     "kib": 180
+    },
+    {
+     "url": "assets/images/fullbody/jin_fullbody.webp",
+     "kib": 146
+    },
+    {
+     "url": "assets/images/fullbody/dragunov_fullbody.webp",
+     "kib": 143
+    },
+    {
+     "url": "assets/images/fullbody/victor_fullbody.webp",
+     "kib": 117
+    },
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "kib": 67
+    }
+   ],
+   "boot": [
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "total": 1893,
+     "scripting": 1846
+    },
+    {
+     "url": "",
+     "total": 216,
+     "scripting": 5
+    },
+    {
+     "url": "Unattributable",
+     "total": 187,
+     "scripting": 20
+    }
+   ],
+   "config": {
+    "formFactor": "desktop",
+    "throttlingMethod": "simulate",
+    "throttling": {
+     "rttMs": 40,
+     "throughputKbps": 10240,
+     "requestLatencyMs": 0,
+     "downloadThroughputKbps": 0,
+     "uploadThroughputKbps": 0,
+     "cpuSlowdownMultiplier": 1
+    },
+    "screen": "1350x940 dpr1"
+   },
+   "prioritizeLcp": [
+    null,
+    null,
+    null
+   ],
+   "lcpDiscoveryScore": [
+    0,
+    0,
+    0
+   ]
+  },
+  "d2-desktop-cpu": {
+   "median": {
+    "score": 36,
+    "fcp": 3080.10055,
+    "lcp": 3210.792425,
+    "si": 3183.966981440878,
+    "tbt": 1060.8346000000001,
+    "cls": 0.01237151987803317,
+    "tti": 4193.73515,
+    "byteKiB": 899.4453125,
+    "reqCount": 14,
+    "mainThreadMs": 7402
+   },
+   "raw": {
+    "score": [
+     36,
+     36,
+     53
+    ],
+    "fcp": [
+     3137.33755,
+     3080.10055,
+     827.2192499999999
+    ],
+    "lcp": [
+     3253.5459250000004,
+     3210.792425,
+     2269.06585
+    ],
+    "si": [
+     3183.966981440878,
+     3188.2035067285324,
+     2336.0353859722445
+    ],
+    "tbt": [
+     1046.2061999999996,
+     1060.8346000000001,
+     2846.9099000000006
+    ],
+    "cls": [
+     0.01237151987803317,
+     0.01237062792505066,
+     0.01661050847345074
+    ],
+    "tti": [
+     4234.293750000001,
+     4193.73515,
+     3730.0791500000005
+    ],
+    "byteKiB": [
+     899.4453125,
+     899.4453125,
+     899.4453125
+    ],
+    "reqCount": [
+     14,
+     14,
+     14
+    ],
+    "mainThreadMs": [
+     7588,
+     7334,
+     7402
+    ]
+   },
+   "lcpElements": [
+    "div.landing-deck > a.landing-card > picture > img"
+   ],
+   "lcpBreakdownMedian": {
+    "timeToFirstByte": 4.655,
+    "resourceLoadDelay": 1951.575,
+    "resourceLoadDuration": 10.822,
+    "elementRenderDelay": 367.446
+   },
+   "mtMedian": {
+    "scriptEvaluation": 5459,
+    "other": 1578,
+    "styleLayout": 381,
+    "paintCompositeRender": 45,
+    "parseHTML": 7,
+    "scriptParseCompile": 4
+   },
+   "shiftSelectors": [
+    "main#top > section.landing > div.landing-hero > div.landing-hero-copy",
+    "div.landing-hero-copy > div.landing-actions > a.btn > span.arr"
+   ],
+   "byExtKiB": {
+    "other": 3,
+    "js": 67,
+    "css": 9,
+    "woff2": 43,
+    "webp": 778,
+    "svg": 1
+   },
+   "topReq": [
+    {
+     "url": "assets/images/fullbody/lars_fullbody.webp",
+     "kib": 192
+    },
+    {
+     "url": "assets/images/fullbody/claudio_fullbody.webp",
+     "kib": 180
+    },
+    {
+     "url": "assets/images/fullbody/jin_fullbody.webp",
+     "kib": 146
+    },
+    {
+     "url": "assets/images/fullbody/dragunov_fullbody.webp",
+     "kib": 143
+    },
+    {
+     "url": "assets/images/fullbody/victor_fullbody.webp",
+     "kib": 117
+    },
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "kib": 67
+    }
+   ],
+   "boot": [
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "total": 5882,
+     "scripting": 5431
+    },
+    {
+     "url": "Unattributable",
+     "total": 1511,
+     "scripting": 18
+    },
+    {
+     "url": "",
+     "total": 187,
+     "scripting": 10
+    }
+   ],
+   "config": {
+    "formFactor": "desktop",
+    "throttlingMethod": "simulate",
+    "throttling": {
+     "rttMs": 40,
+     "throughputKbps": 10240,
+     "requestLatencyMs": 562.5,
+     "downloadThroughputKbps": 1474.5600000000002,
+     "uploadThroughputKbps": 675,
+     "cpuSlowdownMultiplier": 4
+    },
+    "screen": "1350x940 dpr1"
+   },
+   "prioritizeLcp": [
+    null,
+    null,
+    null
+   ],
+   "lcpDiscoveryScore": [
+    0,
+    0,
+    0
+   ]
+  },
+  "d3-desktop-network": {
+   "median": {
+    "score": 48,
+    "fcp": 1837.1600000000003,
+    "lcp": 4135.630450000001,
+    "si": 3614.921888819517,
+    "tbt": 358,
+    "cls": 0.01661050847345074,
+    "tti": 4485.8881575000005,
+    "byteKiB": 899.4453125,
+    "reqCount": 14,
+    "mainThreadMs": 1813
+   },
+   "raw": {
+    "score": [
+     48,
+     48,
+     48
+    ],
+    "fcp": [
+     1837.1600000000003,
+     2183.8484000000003,
+     1817.8348499999997
+    ],
+    "lcp": [
+     4134.804,
+     4398.1165,
+     4135.630450000001
+    ],
+    "si": [
+     3606.939282992371,
+     4115.961581048059,
+     3614.921888819517
+    ],
+    "tbt": [
+     358,
+     313.5,
+     364
+    ],
+    "cls": [
+     0.01661050847345074,
+     0.01237062792505066,
+     0.01661050847345074
+    ],
+    "tti": [
+     4479.662850000001,
+     4574.5221900000015,
+     4485.8881575000005
+    ],
+    "byteKiB": [
+     899.4453125,
+     899.4453125,
+     899.4453125
+    ],
+    "reqCount": [
+     14,
+     14,
+     14
+    ],
+    "mainThreadMs": [
+     1813,
+     1800,
+     1852
+    ]
+   },
+   "lcpElements": [
+    "div.landing-deck > a.landing-card > picture > img"
+   ],
+   "lcpBreakdownMedian": {
+    "timeToFirstByte": 4.826,
+    "resourceLoadDelay": 624.16,
+    "resourceLoadDuration": 7.917,
+    "elementRenderDelay": 1619.568
+   },
+   "mtMedian": {
+    "scriptEvaluation": 1557,
+    "other": 150,
+    "styleLayout": 92,
+    "paintCompositeRender": 12,
+    "parseHTML": 2,
+    "scriptParseCompile": 1
+   },
+   "shiftSelectors": [
+    "main#top > section.landing > div.landing-hero > div.landing-hero-copy"
+   ],
+   "byExtKiB": {
+    "other": 3,
+    "js": 67,
+    "css": 9,
+    "woff2": 43,
+    "webp": 778,
+    "svg": 1
+   },
+   "topReq": [
+    {
+     "url": "assets/images/fullbody/lars_fullbody.webp",
+     "kib": 192
+    },
+    {
+     "url": "assets/images/fullbody/claudio_fullbody.webp",
+     "kib": 180
+    },
+    {
+     "url": "assets/images/fullbody/jin_fullbody.webp",
+     "kib": 146
+    },
+    {
+     "url": "assets/images/fullbody/dragunov_fullbody.webp",
+     "kib": 143
+    },
+    {
+     "url": "assets/images/fullbody/victor_fullbody.webp",
+     "kib": 117
+    },
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "kib": 67
+    }
+   ],
+   "boot": [
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "total": 1595,
+     "scripting": 1550
+    },
+    {
+     "url": "Unattributable",
+     "total": 125,
+     "scripting": 4
+    },
+    {
+     "url": "",
+     "total": 92,
+     "scripting": 3
+    }
+   ],
+   "config": {
+    "formFactor": "desktop",
+    "throttlingMethod": "simulate",
+    "throttling": {
+     "rttMs": 150,
+     "throughputKbps": 1638.4,
+     "requestLatencyMs": 562.5,
+     "downloadThroughputKbps": 1474.5600000000002,
+     "uploadThroughputKbps": 675,
+     "cpuSlowdownMultiplier": 1
+    },
+    "screen": "1350x940 dpr1"
+   },
+   "prioritizeLcp": [
+    null,
+    null,
+    null
+   ],
+   "lcpDiscoveryScore": [
+    0,
+    0,
+    0
+   ]
+  },
+  "m1-mobile-standard": {
+   "median": {
+    "score": 41,
+    "fcp": 5049.5221,
+    "lcp": 5629.152625000001,
+    "si": 5857.445991952114,
+    "tbt": 1290.3694749999995,
+    "cls": 0,
+    "tti": 6470.1546275,
+    "byteKiB": 899.4453125,
+    "reqCount": 14,
+    "mainThreadMs": 10230
+   },
+   "raw": {
+    "score": [
+     40,
+     41,
+     42
+    ],
+    "fcp": [
+     5049.5221,
+     4849.0873,
+     5536.159
+    ],
+    "lcp": [
+     5629.152625000001,
+     5575.109124999999,
+     5872.55625
+    ],
+    "si": [
+     5857.445991952114,
+     5815.606886485073,
+     6281.859819545727
+    ],
+    "tbt": [
+     1290.3694749999995,
+     1335.9563499999986,
+     933.8227499999994
+    ],
+    "cls": [
+     0,
+     0,
+     0
+    ],
+    "tti": [
+     6470.1546275,
+     6298.693649999999,
+     6540.130975
+    ],
+    "byteKiB": [
+     899.4453125,
+     899.4453125,
+     899.4453125
+    ],
+    "reqCount": [
+     14,
+     14,
+     14
+    ],
+    "mainThreadMs": [
+     10230,
+     9744,
+     10560
+    ]
+   },
+   "lcpElements": [
+    "div.landing-deck > a.landing-card > picture > img"
+   ],
+   "lcpBreakdownMedian": {
+    "timeToFirstByte": 6.03,
+    "resourceLoadDelay": 629.391,
+    "resourceLoadDuration": 6.54,
+    "elementRenderDelay": 2264.402
+   },
+   "mtMedian": {
+    "scriptEvaluation": 6429,
+    "other": 2496,
+    "styleLayout": 1192,
+    "paintCompositeRender": 93,
+    "parseHTML": 9,
+    "garbageCollection": 6,
+    "scriptParseCompile": 5
+   },
+   "shiftSelectors": [],
+   "byExtKiB": {
+    "other": 3,
+    "js": 67,
+    "css": 9,
+    "woff2": 43,
+    "webp": 778,
+    "svg": 1
+   },
+   "topReq": [
+    {
+     "url": "assets/images/fullbody/lars_fullbody.webp",
+     "kib": 192
+    },
+    {
+     "url": "assets/images/fullbody/claudio_fullbody.webp",
+     "kib": 180
+    },
+    {
+     "url": "assets/images/fullbody/jin_fullbody.webp",
+     "kib": 146
+    },
+    {
+     "url": "assets/images/fullbody/dragunov_fullbody.webp",
+     "kib": 143
+    },
+    {
+     "url": "assets/images/fullbody/victor_fullbody.webp",
+     "kib": 117
+    },
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "kib": 67
+    }
+   ],
+   "boot": [
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "total": 7541,
+     "scripting": 6360
+    },
+    {
+     "url": "Unattributable",
+     "total": 2112,
+     "scripting": 19
+    },
+    {
+     "url": "",
+     "total": 566,
+     "scripting": 50
+    }
+   ],
+   "config": {
+    "formFactor": "mobile",
+    "throttlingMethod": "simulate",
+    "throttling": {
+     "rttMs": 150,
+     "throughputKbps": 1638.4,
+     "requestLatencyMs": 562.5,
+     "downloadThroughputKbps": 1474.5600000000002,
+     "uploadThroughputKbps": 675,
+     "cpuSlowdownMultiplier": 4
+    },
+    "screen": "412x823 dpr1.75"
+   },
+   "prioritizeLcp": [
+    null,
+    null,
+    null
+   ],
+   "lcpDiscoveryScore": [
+    0,
+    0,
+    0
+   ]
+  },
+  "m2-mobile-cpu": {
+   "median": {
+    "score": 56,
+    "fcp": 3746.4989,
+    "lcp": 3746.4989,
+    "si": 3746.4989,
+    "tbt": 1275.9405000000002,
+    "cls": 0,
+    "tti": 5142.33165,
+    "byteKiB": 899.4453125,
+    "reqCount": 14,
+    "mainThreadMs": 9123
+   },
+   "raw": {
+    "score": [
+     56,
+     57,
+     56
+    ],
+    "fcp": [
+     3746.4989,
+     3702.655,
+     3768.5202
+    ],
+    "lcp": [
+     3746.4989,
+     3702.655,
+     3768.5202
+    ],
+    "si": [
+     3746.4989,
+     3702.655,
+     3768.5202
+    ],
+    "tbt": [
+     1340.7327499999997,
+     1145.7310000000002,
+     1275.9405000000002
+    ],
+    "cls": [
+     0,
+     0,
+     0
+    ],
+    "tti": [
+     5142.33165,
+     4967.986000000001,
+     5206.8107
+    ],
+    "byteKiB": [
+     899.4453125,
+     899.4453125,
+     899.4453125
+    ],
+    "reqCount": [
+     14,
+     14,
+     14
+    ],
+    "mainThreadMs": [
+     9123,
+     8841,
+     9227
+    ]
+   },
+   "lcpElements": [
+    "div.landing-deck > a.landing-card > picture > img"
+   ],
+   "lcpBreakdownMedian": {
+    "timeToFirstByte": 5.657999877929687,
+    "resourceLoadDelay": 575.7830001220703,
+    "resourceLoadDuration": 5.48,
+    "elementRenderDelay": 2059.442
+   },
+   "mtMedian": {
+    "scriptEvaluation": 6390,
+    "other": 2153,
+    "styleLayout": 466,
+    "paintCompositeRender": 56,
+    "parseHTML": 9,
+    "garbageCollection": 6,
+    "scriptParseCompile": 4
+   },
+   "shiftSelectors": [],
+   "byExtKiB": {
+    "other": 3,
+    "js": 67,
+    "css": 9,
+    "woff2": 43,
+    "webp": 778,
+    "svg": 1
+   },
+   "topReq": [
+    {
+     "url": "assets/images/fullbody/lars_fullbody.webp",
+     "kib": 192
+    },
+    {
+     "url": "assets/images/fullbody/claudio_fullbody.webp",
+     "kib": 180
+    },
+    {
+     "url": "assets/images/fullbody/jin_fullbody.webp",
+     "kib": 146
+    },
+    {
+     "url": "assets/images/fullbody/dragunov_fullbody.webp",
+     "kib": 143
+    },
+    {
+     "url": "assets/images/fullbody/victor_fullbody.webp",
+     "kib": 117
+    },
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "kib": 67
+    }
+   ],
+   "boot": [
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "total": 6853,
+     "scripting": 6336
+    },
+    {
+     "url": "Unattributable",
+     "total": 2050,
+     "scripting": 22
+    },
+    {
+     "url": "",
+     "total": 212,
+     "scripting": 14
+    }
+   ],
+   "config": {
+    "formFactor": "mobile",
+    "throttlingMethod": "simulate",
+    "throttling": {
+     "rttMs": 0,
+     "throughputKbps": 100000,
+     "requestLatencyMs": 562.5,
+     "downloadThroughputKbps": 1474.5600000000002,
+     "uploadThroughputKbps": 675,
+     "cpuSlowdownMultiplier": 4
+    },
+    "screen": "412x823 dpr1.75"
+   },
+   "prioritizeLcp": [
+    null,
+    null,
+    null
+   ],
+   "lcpDiscoveryScore": [
+    0,
+    0,
+    0
+   ]
+  },
+  "m3-mobile-network": {
+   "median": {
+    "score": 73,
+    "fcp": 1822.2464000000002,
+    "lcp": 4206.6565,
+    "si": 3971.793711039609,
+    "tbt": 413,
+    "cls": 0,
+    "tti": 4553.009362500001,
+    "byteKiB": 899.4453125,
+    "reqCount": 14,
+    "mainThreadMs": 2170
+   },
+   "raw": {
+    "score": [
+     71,
+     73,
+     73
+    ],
+    "fcp": [
+     2306.7057000000004,
+     1822.2464000000002,
+     1819.2160000000001
+    ],
+    "lcp": [
+     4361.214300000001,
+     4206.6565,
+     4132.999375
+    ],
+    "si": [
+     4467.066214750863,
+     3971.793711039609,
+     3831.7753721528516
+    ],
+    "tbt": [
+     375,
+     413,
+     441.5000000000002
+    ],
+    "cls": [
+     0,
+     0,
+     0
+    ],
+    "tti": [
+     4541.306760000001,
+     4608.48963,
+     4553.009362500001
+    ],
+    "byteKiB": [
+     899.4453125,
+     899.4453125,
+     899.4453125
+    ],
+    "reqCount": [
+     14,
+     14,
+     14
+    ],
+    "mainThreadMs": [
+     2170,
+     2081,
+     2193
+    ]
+   },
+   "lcpElements": [
+    "div.landing-deck > a.landing-card > picture > img"
+   ],
+   "lcpBreakdownMedian": {
+    "timeToFirstByte": 4.572999877929687,
+    "resourceLoadDelay": 652.0400001220703,
+    "resourceLoadDuration": 8.523,
+    "elementRenderDelay": 1957.781
+   },
+   "mtMedian": {
+    "scriptEvaluation": 1790,
+    "other": 188,
+    "styleLayout": 100,
+    "paintCompositeRender": 12,
+    "parseHTML": 2,
+    "scriptParseCompile": 1
+   },
+   "shiftSelectors": [],
+   "byExtKiB": {
+    "other": 3,
+    "js": 67,
+    "css": 9,
+    "woff2": 43,
+    "webp": 778,
+    "svg": 1
+   },
+   "topReq": [
+    {
+     "url": "assets/images/fullbody/lars_fullbody.webp",
+     "kib": 192
+    },
+    {
+     "url": "assets/images/fullbody/claudio_fullbody.webp",
+     "kib": 180
+    },
+    {
+     "url": "assets/images/fullbody/jin_fullbody.webp",
+     "kib": 146
+    },
+    {
+     "url": "assets/images/fullbody/dragunov_fullbody.webp",
+     "kib": 143
+    },
+    {
+     "url": "assets/images/fullbody/victor_fullbody.webp",
+     "kib": 117
+    },
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "kib": 67
+    }
+   ],
+   "boot": [
+    {
+     "url": "assets/index-_Kgq_DDc.js",
+     "total": 1672,
+     "scripting": 1447
+    },
+    {
+     "url": "Unattributable",
+     "total": 449,
+     "scripting": 4
+    }
+   ],
+   "config": {
+    "formFactor": "mobile",
+    "throttlingMethod": "simulate",
+    "throttling": {
+     "rttMs": 150,
+     "throughputKbps": 1638.4,
+     "requestLatencyMs": 562.5,
+     "downloadThroughputKbps": 1474.5600000000002,
+     "uploadThroughputKbps": 675,
+     "cpuSlowdownMultiplier": 1
+    },
+    "screen": "412x823 dpr1.75"
+   },
+   "prioritizeLcp": [
+    null,
+    null,
+    null
+   ],
+   "lcpDiscoveryScore": [
+    0,
+    0,
+    0
+   ]
+  }
+ }
+}

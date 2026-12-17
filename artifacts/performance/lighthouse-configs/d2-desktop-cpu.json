@@ -1,0 +1,10 @@
+{
+  "extends": "lighthouse:default",
+  "settings": {
+    "onlyCategories": ["performance"],
+    "formFactor": "desktop",
+    "screenEmulation": { "width": 1350, "height": 940, "deviceScaleFactor": 1, "mobile": false, "disabled": false },
+    "throttlingMethod": "simulate",
+    "throttling": { "rttMs": 40, "throughputKbps": 10240, "cpuSlowdownMultiplier": 4 }
+  }
+}

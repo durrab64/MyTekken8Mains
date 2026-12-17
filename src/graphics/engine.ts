@@ -63,6 +63,11 @@ type ArtState = 0 | 1 | -1;
 export function createRenderer(): Renderer {
   const state = {
     initialized: false,
+    // Set when an explicit setQuality('tier0') stops the backend: unlike the
+    // context-lost path, the owner asked for the stop, so a later explicit
+    // quality request must be able to boot again even though `initialized`
+    // was cleared (2B.3 C3: setQuality('tier3') after tier0 did nothing).
+    stoppedByQuality: false,
     environment: normalizeEnvironment(typeof document !== 'undefined' ? document.body?.dataset?.env : undefined),
     quality: 'auto' as QualityChoice,
     entryTier: 'tier2' as EntryTier,
@@ -92,6 +97,14 @@ export function createRenderer(): Renderer {
   let artImg: HTMLImageElement | null = null;
   let artTex: WebGLTexture | null = null;
   let artState: ArtState = 0;
+  /**
+   * Cached artwork rectangle for `uArtRect`, normalized to the canvas box
+   * (x, y, w, h with y measured from the bottom edge, matching the shader).
+   * Measured outside the RAF path (scroll/resize/route/load events) so the
+   * frame loop never performs a synchronous layout read for the glow.
+   */
+  let artUniform: [number, number, number, number] | null = null;
+  let artRectTimer = 0;
   let canvasEl: HTMLCanvasElement | null = null;
   let formationEl: HTMLElement | null = null;
   let rafId = 0;
@@ -99,14 +112,40 @@ export function createRenderer(): Renderer {
   let startSeconds = 0;
   let frameCount = 0;
   let resizeTimer = 0;
+  let scrollTimer = 0;
   let lastTierStepCheck = 0;
+  // Last emitted pointer-driven CSS custom-property values, used to skip
+  // redundant setProperty calls while the pointer is drifting.
+  let lastPdx = '';
+  let lastPdy = '';
+  let lastRimG = '';
   const frameDeltas: number[] = [];
   let gpuTimerExt: TimerExt | null = null;
   let gpuQuery: WebGLQuery | null = null;
   let gpuMsSmoothed: number | null = null;
   let heroObserver: IntersectionObserver | null = null;
+  let visibilityTargetEl: HTMLElement | null = null;
+  let visibilityGeneration = 0;
+  let targetMutation: MutationObserver | null = null;
   let dprMedia: MediaQueryList | null = null;
   const detach: Array<() => void> = [];
+  // Cached formation-region geometry. Measured on geometry-change events
+  // (resize, scroll, route change), never on every animation frame, to avoid
+  // forced synchronous layout inside the RAF loop.
+  let cachedRegionRect: DOMRect | null = null;
+  /**
+   * Cached canvas CSS box (clientWidth/clientHeight). The frame path needs
+   * these every frame to scale the region viewport into buffer coordinates.
+   * Reading them directly forces a synchronous style/layout recalc because
+   * the pointer block writes `--pdx/--pdy/--rim-g` immediately beforehand
+   * (measured in 2B.3: ~4 ms of extra frame JS per pointer-active frame and
+   * `get clientWidth` as the top non-idle CPU self-time). The canvas is
+   * full-bleed fixed, so its box only changes with the viewport: the cache is
+   * refreshed from the same geometry-change events as the region rect (boot,
+   * resize, DPR change) and lazily on first use — never per frame.
+   */
+  let canvasCssW = 0;
+  let canvasCssH = 0;
   let contextOff: (() => void) | null = null;
 
   const avgDelta = () => frameDeltas.reduce((a, b) => a + b, 0) / (frameDeltas.length || 1);
@@ -258,6 +297,10 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     g.texImage2D(T, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, artImg);
     g.generateMipmap(T);
     artState = 1;
+    // The image just became ready; its layout may have settled with it.
+    // Schedule the rectangle measurement as a plain task so the RAF path
+    // itself stays free of synchronous layout reads.
+    scheduleArtRectRefresh();
   }
   function artFrame(): void {
     const g = gl!;
@@ -266,14 +309,11 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     const on = ART && TIER_CAPS[entry]?.art === 1;
     if (on && !artState) artLoad();
     const artRect = u.uArtRect;
-    if (!on || artState !== 1 || !artImg) {
+    if (!on || artState !== 1 || !artImg || !artImg.isConnected || !artUniform) {
       if (artRect) g.uniform4f(artRect, 0, 0, 0, 0);
       return;
     }
-    const r = artImg.getBoundingClientRect();
-    const w = canvasEl?.clientWidth ?? 1;
-    const h = canvasEl?.clientHeight ?? 1;
-    if (artRect) g.uniform4f(artRect, r.left / w, 1 - (r.top + r.height) / h, r.width / w, r.height / h);
+    if (artRect) g.uniform4f(artRect, artUniform[0], artUniform[1], artUniform[2], artUniform[3]);
   }
   const lerp3 = (a: number[], b: number[], k: number): number[] => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
   const copy = (d: WipeSnapshot, s: EnvironmentConfig): void => {
@@ -312,8 +352,11 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     if (!gl || !canvasEl) return;
     const g = gl;
     if (program) g.useProgram(program);
-    const cssW = Math.max(1, canvasEl.clientWidth || window.innerWidth);
-    const cssH = Math.max(1, canvasEl.clientHeight || window.innerHeight);
+    // Event path (boot, resize, DPR change): refresh the cached canvas box
+    // that formationViewport consumes, then reuse it for the backing store.
+    refreshCanvasBox();
+    const cssW = Math.max(1, canvasCssW || window.innerWidth);
+    const cssH = Math.max(1, canvasCssH || window.innerHeight);
     const dpr = Math.min(window.devicePixelRatio || 1, caps.dprCap);
     const w = Math.max(1, Math.floor(cssW * dpr * caps.resScale));
     const h = Math.max(1, Math.floor(cssH * dpr * caps.resScale));
@@ -357,14 +400,22 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     artTex = null;
     artState = 0;
     artImg = null;
+    artUniform = null;
+    canvasCssW = 0;
+    canvasCssH = 0;
     gl = null;
   }
   const onDprChange = () => {
     resizeBackingStore();
   };
   function detachAll(): void {
+    // Invalidate any observer callback already queued for a previous target.
+    visibilityGeneration += 1;
     heroObserver?.disconnect();
     heroObserver = null;
+    visibilityTargetEl = null;
+    targetMutation?.disconnect();
+    targetMutation = null;
     dprMedia?.removeEventListener?.('change', onDprChange);
     dprMedia = null;
     while (detach.length) {
@@ -375,11 +426,36 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       } catch { }
     }
     window.clearTimeout(resizeTimer);
+    window.clearTimeout(scrollTimer);
+    window.clearTimeout(artRectTimer);
+    artRectTimer = 0;
   }
   function onWindowResize(): void {
     deactivateFormationPointer();
+    // Refresh immediately: the artwork and region move with the reflow as it
+    // happens, then again after the 150 ms settle window to catch late layout.
+    refreshCanvasBox();
+    refreshRegionRect();
+    refreshArtRect();
     window.clearTimeout(resizeTimer);
-    resizeTimer = window.setTimeout(() => resizeBackingStore(), 150);
+    resizeTimer = window.setTimeout(() => {
+      resizeBackingStore();
+      refreshRegionRect();
+      refreshArtRect();
+    }, 150);
+  }
+  function onScroll(): void {
+    // The formation region and the artwork both travel with the page, so the
+    // cached rectangles are refreshed synchronously here (scroll events are
+    // coalesced to at most one per frame by the browser) before the frame loop
+    // consumes them; the trailing refresh catches any settle after scrolling.
+    refreshRegionRect();
+    refreshArtRect();
+    window.clearTimeout(scrollTimer);
+    scrollTimer = window.setTimeout(() => {
+      refreshRegionRect();
+      refreshArtRect();
+    }, 100);
   }
   function onVisibilityChange(): void {
     if (document.hidden) {
@@ -388,7 +464,8 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       rafId = 0;
       running = false;
     } else {
-      startLoop();
+      const target = visibilityTarget();
+      setHeroVisible(target ? measureTargetVisible(target) : true);
     }
   }
   function onPageHide(): void {
@@ -418,8 +495,78 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     state.initialized = true;
     void bootBackend('restored');
   }
+  function measureRegionRect(el: HTMLElement): DOMRect | null {
+    try {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      return rect;
+    } catch {
+      return null;
+    }
+  }
+
+  function refreshRegionRect(): void {
+    const region = formationRegion();
+    cachedRegionRect = region ? measureRegionRect(region) : null;
+  }
+
+  /**
+   * Refresh the cached canvas CSS box from the event path. Reading layout
+   * here is safe (the same pattern as refreshRegionRect/refreshArtRect);
+   * the frame loop consumes the cache so it never forces a recalc itself.
+   */
+  function refreshCanvasBox(): void {
+    if (!canvasEl) {
+      canvasCssW = 0;
+      canvasCssH = 0;
+      return;
+    }
+    canvasCssW = canvasEl.clientWidth;
+    canvasCssH = canvasEl.clientHeight;
+  }
+
+  /**
+   * Measure the character artwork rectangle for `uArtRect` outside the RAF
+   * path. The artwork lives in normal flow (plus the ±6px pointer parallax on
+   * `.hero-inner`), so the cached value is refreshed from every event that can
+   * move it: scroll, resize, route change, renderer boot, and image load.
+   * Re-discovers the image when the previous one was unmounted (route change
+   * or landing <-> stage) so a stale element is never measured.
+   */
+  function refreshArtRect(): void {
+    if (!artImg || !artImg.isConnected) {
+      artImg = document.querySelector<HTMLImageElement>('#' + state.environment + ' img');
+    }
+    if (!artImg || !artImg.isConnected) {
+      artUniform = null;
+      return;
+    }
+    try {
+      const rect = artImg.getBoundingClientRect();
+      const w = canvasEl?.clientWidth || window.innerWidth || 1;
+      const h = canvasEl?.clientHeight || window.innerHeight || 1;
+      artUniform =
+        rect.width > 0 && rect.height > 0 && w > 0 && h > 0
+          ? [rect.left / w, 1 - (rect.top + rect.height) / h, rect.width / w, rect.height / h]
+          : null;
+    } catch {
+      artUniform = null;
+    }
+  }
+
+  /** Coalesced, out-of-band rectangle refresh (a plain task, never a frame). */
+  function scheduleArtRectRefresh(): void {
+    if (artRectTimer) return;
+    artRectTimer = window.setTimeout(() => {
+      artRectTimer = 0;
+      refreshArtRect();
+    }, 0);
+  }
+
   function formationRegion(): HTMLElement | null {
-    if (formationEl && !formationEl.isConnected) formationEl = null;
+    if (formationEl && (!formationEl.isConnected || !formationEl.matches('[data-fx-region="hero"]'))) {
+      formationEl = null;
+    }
     if (!formationEl) {
       formationEl = document.querySelector<HTMLElement>('[data-fx-region="hero"]');
     }
@@ -461,11 +608,17 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
    * aspect uniform is set to the region aspect, so geometry is never
    * stretched; no formation geometry or pulse values are modified.
    */
-  function formationViewport(el: HTMLElement): { x: number; y: number; w: number; h: number } | null {
+  function formationViewport(): { x: number; y: number; w: number; h: number } | null {
     if (!gl || !canvasEl) return null;
-    const rect = el.getBoundingClientRect();
-    const cssW = canvasEl.clientWidth || 1;
-    const cssH = canvasEl.clientHeight || 1;
+    const rect = cachedRegionRect;
+    if (!rect) return null;
+    // Consume the cached canvas box. A direct clientWidth/clientHeight read
+    // here would force a synchronous style recalc after the pointer block
+    // writes the parallax custom properties (measured 2B.3). The one-time
+    // lazy refresh only runs if no geometry event has populated the cache.
+    if (!canvasCssW || !canvasCssH) refreshCanvasBox();
+    const cssW = canvasCssW || 1;
+    const cssH = canvasCssH || 1;
     const left = Math.max(0, rect.left);
     const right = Math.min(cssW, rect.right);
     const top = Math.max(0, rect.top);
@@ -484,12 +637,32 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     };
   }
 
+  function pauseLoop(): void {
+    if (!running) return;
+    running = false;
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+
   function startLoop(): void {
-    if (running || document.hidden || !gl) return;
+    // `rafId` is the liveness source of truth: it is non-zero exactly while a
+    // callback is pending. Guarding on it (instead of `running` alone) lets a
+    // latched `running` with no pending callback self-heal rather than swallow
+    // the next start request — e.g. a wipe armed while the loop was paused.
+    if (rafId || document.hidden || !gl) return;
     running = true;
     let last = performance.now();
     const frame = (now: number) => {
-      if (!running || document.hidden) return;
+      rafId = 0; // this callback has been consumed; nothing is pending yet
+      if (!running) return;
+      if (document.hidden) {
+        // Some webviews deliver rAF before dispatching visibilitychange.
+        // Bail exactly like pauseLoop so `running` can never stay latched
+        // without a pending callback (which would deadlock every later
+        // startLoop, losing wipe-start signals while paused).
+        pauseLoop();
+        return;
+      }
       rafId = requestAnimationFrame(frame);
       const delta = now - last;
       last = now;
@@ -530,9 +703,21 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
         ptrW.y += dyp * (1 - Math.exp(-((delta || 16) / 1000) * 6));
         g.useProgram(program);
         g.uniform2f(u.uPointer, ptrW.x, ptrW.y);
-        document.documentElement.style.setProperty('--pdx', ((ptrW.x - 0.5) * 2).toFixed(3));
-        document.documentElement.style.setProperty('--pdy', ((ptrW.y - 0.5) * 2).toFixed(3));
-        document.documentElement.style.setProperty('--rim-g', Math.max(0, 1 - Math.hypot(ptrW.x - 0.5, ptrW.y - 0.55) / 0.8).toFixed(3));
+        const pdx = ((ptrW.x - 0.5) * 2).toFixed(3);
+        const pdy = ((ptrW.y - 0.5) * 2).toFixed(3);
+        const rimG = Math.max(0, 1 - Math.hypot(ptrW.x - 0.5, ptrW.y - 0.55) / 0.8).toFixed(3);
+        if (pdx !== lastPdx) {
+          document.documentElement.style.setProperty('--pdx', pdx);
+          lastPdx = pdx;
+        }
+        if (pdy !== lastPdy) {
+          document.documentElement.style.setProperty('--pdy', pdy);
+          lastPdy = pdy;
+        }
+        if (rimG !== lastRimG) {
+          document.documentElement.style.setProperty('--rim-g', rimG);
+          lastRimG = rimG;
+        }
       }
       const fpTarget = formationPointerActive ? state.formationPointer : NEUTRAL_FORMATION_POINTER;
       const dfx = fpTarget.x - formPtrW.x;
@@ -545,7 +730,13 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
           g.uniform2f(particles.u.uPointer, formPtrW.x, formPtrW.y);
         }
       }
-      if (!state.heroVisible) return;
+      if (!state.heroVisible) {
+        // Offscreen means paused, unconditionally: an in-flight wipe is
+        // deferred instead of being animated invisibly, and completes with a
+        // snap on the first frame after the formation returns to view.
+        pauseLoop();
+        return;
+      }
       if (gpuTimerExt && frameCount % 60 === 30) {
         gpuQuery = g.createQuery();
         if (gpuQuery) g.beginQuery(gpuTimerExt.TIME_ELAPSED_EXT, gpuQuery);
@@ -568,7 +759,7 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       if (particles && particleCount > 0) {
         const region = formationRegion();
         if (region) {
-          const vp = formationViewport(region);
+          const vp = formationViewport();
           if (vp) {
             g.viewport(vp.x, vp.y, vp.w, vp.h);
             g.useProgram(particles.program);
@@ -606,22 +797,92 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       lastTierStepCheck = now;
     }
   }
+  /**
+   * Element whose on-screen presence decides whether the RAF loop runs.
+   *
+   * Character stages clip the formation to `[data-fx-region="hero"]`, so that
+   * region is the target. The landing page has no bounded formation element
+   * (its particle field is the full-bleed hero backdrop), so the landing hero
+   * is marked `data-fx-visibility="hero"` instead of observing all of `main`.
+   */
+  function visibilityTarget(): HTMLElement | null {
+    const region = formationRegion();
+    if (region) return region;
+    const marked = document.querySelector<HTMLElement>('[data-fx-visibility="hero"]');
+    if (marked) return marked;
+    return document.querySelector<HTMLElement>('main');
+  }
+
+  function measureTargetVisible(el: HTMLElement): boolean {
+    try {
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 && rect.top < window.innerHeight && rect.bottom > 0;
+    } catch {
+      return true;
+    }
+  }
+
+  function setHeroVisible(visible: boolean): void {
+    state.heroVisible = visible;
+    if (canvasEl) canvasEl.style.opacity = visible ? '1' : '0';
+    // Only a visible formation runs the loop. A wipe requested while the
+    // formation is offscreen stays armed (its state is not lost) and snaps to
+    // the destination environment on the first frame after resuming, so the
+    // renderer is never forced to animate offscreen just to finish a wipe.
+    if (visible) startLoop();
+    else pauseLoop();
+  }
+
   function ensureHeroObserver(): void {
+    // Any callback queued for the previous observer/target is now stale.
+    const generation = ++visibilityGeneration;
     heroObserver?.disconnect();
-    state.heroVisible = true;
-    if (canvasEl) canvasEl.style.opacity = '1';
-    const hero = document.querySelector('main');
-    if (!hero || typeof IntersectionObserver === 'undefined') return;
-    heroObserver = new IntersectionObserver(
+    heroObserver = null;
+    visibilityTargetEl = null;
+
+    const target = visibilityTarget();
+    if (!target) {
+      // Transient teardown or an unusual layout: keep rendering instead of
+      // latching the renderer off forever.
+      setHeroVisible(true);
+      return;
+    }
+    visibilityTargetEl = target;
+    refreshRegionRect();
+    refreshArtRect();
+
+    if (typeof IntersectionObserver === 'undefined') {
+      // Preserve the always-visible fallback when the observer is unavailable.
+      setHeroVisible(true);
+      return;
+    }
+
+    setHeroVisible(measureTargetVisible(target));
+
+    const observer = new IntersectionObserver(
       (entries) => {
+        if (generation !== visibilityGeneration || heroObserver !== observer || state.disposed) return;
+        let visible = state.heroVisible;
         for (const entry of entries) {
-          state.heroVisible = entry.isIntersecting;
-          if (canvasEl) canvasEl.style.opacity = state.heroVisible ? '1' : '0';
+          // Entries for one target are chronological; the last one wins.
+          if (entry.target === visibilityTargetEl) visible = entry.isIntersecting;
         }
+        setHeroVisible(visible);
       },
       { threshold: [0, 0.08, 0.5] },
     );
-    heroObserver.observe(hero);
+    heroObserver = observer;
+    observer.observe(target);
+  }
+
+  function watchVisibilityTarget(): void {
+    if (targetMutation || typeof MutationObserver === 'undefined') return;
+    targetMutation = new MutationObserver(() => {
+      if (state.disposed) return;
+      const next = visibilityTarget();
+      if (next !== visibilityTargetEl) ensureHeroObserver();
+    });
+    targetMutation.observe(document.body, { childList: true, subtree: true });
   }
   async function bootBackend(reason = 'init'): Promise<InitializeResult> {
     detachAll();
@@ -694,13 +955,18 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     detach.push(() => document.removeEventListener('visibilitychange', onVisibilityChange));
     window.addEventListener('pagehide', onPageHide);
     detach.push(() => window.removeEventListener('pagehide', onPageHide));
+    window.addEventListener('scroll', onScroll, { passive: true });
+    detach.push(() => window.removeEventListener('scroll', onScroll));
     if (!window.matchMedia?.('(pointer: coarse)').matches) {
       const onPointerMove = (e: PointerEvent) => {
         state.pointer.x = e.clientX / window.innerWidth;
         state.pointer.y = 1 - e.clientY / window.innerHeight;
         const region = formationRegion();
         if (region) {
-          const pointer = normalizePointerToRegion(e.clientX, e.clientY, region.getBoundingClientRect());
+          // Uses the cached region rectangle (refreshed on scroll, resize,
+          // route change, and observer attachment) so pointer events perform
+          // no synchronous layout reads of their own.
+          const pointer = normalizePointerToRegion(e.clientX, e.clientY, cachedRegionRect);
           if (pointer) {
             activateFormationPointer(pointer.x, pointer.y);
             return;
@@ -731,11 +997,16 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       dprMedia = null;
     }
     ensureHeroObserver();
+    watchVisibilityTarget();
+    // Initial artwork rectangle measurement (the image element is already in
+    // the DOM after React commits; a later load simply refreshes it again).
+    refreshArtRect();
     startSeconds = performance.now();
     canvas.classList.add('fx-canvas--live');
     document.body.dataset.fx = 'webgl';
     document.body.dataset.fxReason = state.entryTier;
-    startLoop();
+    state.stoppedByQuality = false;
+    if (state.heroVisible) startLoop();
     emit('tierchange', { tier: state.entryTier, reason });
     return { ok: true, tier: state.entryTier, reason };
   }
@@ -783,6 +1054,17 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
         gl.uniform1i(uniforms.uFormationDetail, 1);
       }
       applyParticleFormation(environments[env] ?? environments.jin);
+      // Start the wipe only while the formation is visible. When paused the
+      // wipe stays armed (nothing is lost) and the first frame after resume
+      // snaps it to completion, so no animation is forced offscreen.
+      if (state.heroVisible) startLoop();
+    }
+    // The region and the artwork may move on every route change, even when
+    // the environment id is unchanged (landing <-> stage for the same
+    // character), so both cached rectangles are refreshed here.
+    if (gl) {
+      refreshRegionRect();
+      refreshArtRect();
     }
     return env;
   }
@@ -816,6 +1098,8 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     if (choice === 'tier0') {
       teardownGl();
       detachAll();
+      state.initialized = false;
+      state.stoppedByQuality = true;
       document.body.dataset.fx = 'css';
       document.body.dataset.fxReason = 'fx-off';
       canvasEl?.classList.remove('fx-canvas--live');
@@ -823,7 +1107,10 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       return;
     }
     if (choice !== 'auto' && !gl) {
-      if (!state.disposed && state.initialized) void bootBackend('quality');
+      // Recover from an explicit tier-0 stop as well as from a normal
+      // initialized state; bootBackend handles every failure mode (no canvas,
+      // no WebGL2, shader error) by falling back to CSS.
+      if (!state.disposed && (state.initialized || state.stoppedByQuality)) void bootBackend('quality');
       return;
     }
     if (choice !== 'auto' && gl) {
@@ -841,6 +1128,7 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     contextOff?.();
     contextOff = null;
     state.initialized = false;
+    state.stoppedByQuality = false;
     document.body.dataset.fx = 'css';
     document.body.dataset.fxReason = 'disposed';
     canvasEl?.classList.remove('fx-canvas--live');
