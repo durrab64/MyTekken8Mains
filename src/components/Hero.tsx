@@ -33,7 +33,11 @@ export default function Hero({ activeId }: { activeId: CharacterId }) {
       <div className="hero-inner">
         <div className="hero-artwork">
           <picture>
-            <source srcSet={character.image.replace('.png', '.webp')} type="image/webp" />
+            <source
+              srcSet={`${character.image.replace('.png', '-320.webp')} 320w, ${character.image.replace('.png', '-480.webp')} 480w, ${character.image.replace('.png', '-640.webp')} 640w, ${character.image.replace('.png', '.webp')} 800w`}
+              sizes="(max-width: 720px) 360px, (max-width: 1080px) 400px, 575px"
+              type="image/webp"
+            />
             <img
               src={character.image}
               alt={character.imageAlt}

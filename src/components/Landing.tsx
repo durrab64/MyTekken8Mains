@@ -164,7 +164,8 @@ export default function Landing() {
                 >
                   <picture>
                     <source
-                      srcSet={character.image.replace('.png', '.webp')}
+                      srcSet={`${character.image.replace('.png', '-320.webp')} 320w, ${character.image.replace('.png', '-480.webp')} 480w, ${character.image.replace('.png', '-640.webp')} 640w, ${character.image.replace('.png', '.webp')} 800w`}
+                      sizes="(max-width: 520px) 300px, (max-width: 900px) 360px, 460px"
                       type="image/webp"
                     />
                     <img

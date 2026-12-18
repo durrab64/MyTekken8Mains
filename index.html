@@ -58,9 +58,11 @@
   </script>
 
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+  <!-- Fonts (Phase 2B.5B): self-hosted WOFF2 — @font-face lives in src/styles/tokens.css.
+       Preload only the two files needed for first text paint (display titles + body).
+       crossorigin is required because font fetches always use CORS mode. -->
+  <link rel="preload" href="/assets/fonts/anton-400-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/barlow-400-latin.woff2" as="font" type="font/woff2" crossorigin>
 </head>
 
 <body data-env="jin">

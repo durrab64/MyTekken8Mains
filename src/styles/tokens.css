@@ -4,6 +4,42 @@
    Palette + type per docs/spec.md Rev 3 §3 / §4 (approved).
    ============================================================ */
 
+/* --- Self-hosted fonts (Phase 2B.5B) ---------------------------------
+   Files are the exact latin-subset WOFF2 originals served by
+   fonts.gstatic.com (Anton v27, Barlow v13) — same bytes as the
+   previous Google Fonts delivery, so glyph shapes are identical.
+   unicode-range is byte-for-byte Google's own "latin" range: characters
+   outside it (e.g. ← U+2190, → U+2192) fall back to the system font
+   exactly as they did before this phase. font-display: swap preserves
+   the previous non-blocking text behavior.
+   Only the weights actually used by the stylesheet are declared:
+   Anton 400 (single-weight family), Barlow 400 + 600 (Barlow 500 was
+   requested by the old URL but never used or downloaded).            */
+@font-face {
+  font-family: 'Anton';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/assets/fonts/anton-400-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Barlow';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/assets/fonts/barlow-400-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Barlow';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/assets/fonts/barlow-600-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
 :root {
   /* --- Surfaces --- */
   --bg: #0B0B0C;

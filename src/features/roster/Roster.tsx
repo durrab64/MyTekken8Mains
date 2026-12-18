@@ -235,7 +235,11 @@ export default function Roster() {
         {jin && (
           <a className={`roster-entry roster-entry--feature${visibleIds.has(jin.id) ? '' : ' entry-hidden'}`} href={`#${jin.id}`}>
           <picture>
-            <source srcSet={jin.image.replace('.png', '.webp')} type="image/webp" />
+            <source
+              srcSet={`${jin.image.replace('.png', '-320.webp')} 320w, ${jin.image.replace('.png', '-480.webp')} 480w, ${jin.image.replace('.png', '-640.webp')} 640w, ${jin.image.replace('.png', '.webp')} 800w`}
+              sizes="(max-width: 640px) 274px, (max-width: 1080px) 340px, 560px"
+              type="image/webp"
+            />
             <img className="entry-art" src={jin.image} alt={jin.imageAlt} width={800} height={941} loading="eager" decoding="async" fetchPriority="high" />
           </picture>
             <span className="entry-info">
@@ -251,7 +255,11 @@ export default function Roster() {
             {side.map((character) => (
               <a key={character.id} className={`roster-entry roster-entry--row${visibleIds.has(character.id) ? '' : ' entry-hidden'}`} href={`#${character.id}`}>
               <picture>
-                <source srcSet={character.image.replace('.png', '.webp')} type="image/webp" />
+                <source
+                  srcSet={`${character.image.replace('.png', '-320.webp')} 320w, ${character.image.replace('.png', '-480.webp')} 480w, ${character.image.replace('.png', '-640.webp')} 640w, ${character.image.replace('.png', '.webp')} 800w`}
+                  sizes="(max-width: 640px) 76px, 90px"
+                  type="image/webp"
+                />
                 <img className="entry-art" src={character.image} alt={character.imageAlt} width={800} height={941} loading="lazy" decoding="async" />
               </picture>
                 <span className="entry-info">
