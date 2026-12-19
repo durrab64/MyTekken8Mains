@@ -36,8 +36,32 @@ export default function App() {
   useEffect(() => {
     if (!renderer) return;
     const canvas = document.getElementById('fx') as HTMLCanvasElement | null;
-    void renderer.initialize(canvas);
+
+    // Defer expensive WebGL initialization until after the initial paint.
+    // Chain two requestAnimationFrame callbacks: the first runs before paint,
+    // the second runs after paint. This ensures React's committed UI is
+    // presented before context creation, shader compilation, and particle
+    // setup begin, without blocking the initial render.
+    let pendingFrame = 0;
+    let cancelled = false;
+
+    const initializeAfterPaint = () => {
+      if (cancelled) return;
+      void renderer.initialize(canvas);
+    };
+
+    // First rAF: runs before the initial paint.
+    pendingFrame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      // Second rAF: runs after the initial paint has been presented.
+      pendingFrame = requestAnimationFrame(initializeAfterPaint);
+    });
+
     return () => {
+      cancelled = true;
+      if (pendingFrame) {
+        cancelAnimationFrame(pendingFrame);
+      }
       renderer.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
