@@ -36,6 +36,7 @@ export interface InitializeResult {
   ok: true;
   tier: EntryTier;
   reason: string;
+  shaderCompileMode?: 'parallel' | 'blocking';
 }
 
 export interface Renderer {
@@ -46,6 +47,7 @@ export interface Renderer {
   resize(): void;
   dispose(): void;
   on(event: FxEventType, callback: (payload: FxEvent) => void): () => void;
+  getShaderCompileMode(): 'parallel' | 'blocking';
 }
 
 const TIER_CAPS: Record<CapTier, TierCap> = {
@@ -60,14 +62,28 @@ type TimerExt = { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number };
 type WipeSnapshot = { deep: number[]; fog: number[]; glow: number[]; vein: number[]; mode: number };
 type ArtState = 0 | 1 | -1;
 
+export type InitializationLifecycle = 'idle' | 'initializing' | 'ready' | 'failed' | 'disposed';
+
 export function createRenderer(): Renderer {
   const state = {
+    // Initialization lifecycle state. `initialized` is kept as a backward-
+    // compatible derived flag: true when lifecycle is 'ready' or
+    // 'initializing', false otherwise.
     initialized: false,
+    lifecycle: 'idle' as InitializationLifecycle,
     // Set when an explicit setQuality('tier0') stops the backend: unlike the
     // context-lost path, the owner asked for the stop, so a later explicit
     // quality request must be able to boot again even though `initialized`
     // was cleared (2B.3 C3: setQuality('tier3') after tier0 did nothing).
     stoppedByQuality: false,
+    // Context loss is restoration-only. While true, quality requests may update
+    // the stored preference but must not acquire a context or start compile
+    // work until webglcontextrestored.
+    contextLost: false,
+    // True only for terminal boot failures that an explicit quality request
+    // may retry (shader-error / no-canvas / webgl2-unavailable). It is cleared
+    // on success, teardown, disposal, and context loss.
+    recoverableFailure: false,
     environment: normalizeEnvironment(typeof document !== 'undefined' ? document.body?.dataset?.env : undefined),
     quality: 'auto' as QualityChoice,
     entryTier: 'tier2' as EntryTier,
@@ -147,6 +163,219 @@ export function createRenderer(): Renderer {
   let canvasCssW = 0;
   let canvasCssH = 0;
   let contextOff: (() => void) | null = null;
+  let contextCanvas: HTMLCanvasElement | null = null;
+  /**
+   * Context/restoration ownership contract (Phase 2B.9I):
+   *
+   * - ready + healthy: `contextLost=false`, `restorationBooting=false`,
+   *   lifecycle `ready`. A restoration event is spurious and ignored; the
+   *   live program/VAO/texture/query set is never re-booted or overwritten.
+   * - context lost: `contextLost=true`, lifecycle `failed`, CSS
+   *   `context-lost`. Context listeners are retained so the renderer can
+   *   recover; GPU handles from the lost context are abandoned, not deleted.
+   * - restoration initializing: `contextLost=false`,
+   *   `restorationBooting=true`, lifecycle `initializing`. A duplicate
+   *   restoration event supersedes this generation (2B.9G test-914), while a
+   *   restoration event during any other boot is ignored.
+   * - restoration failed + recoverable: lifecycle `failed`,
+   *   `recoverableFailure=true`; recovery is an explicit quality request.
+   * - disposed: lifecycle `disposed`; context events and quality requests are
+   *   terminal no-ops (the quality preference is still stored for a later
+   *   documented `initialize()`).
+   *
+   * `restorationBooting` is true only while the active boot generation was
+   * entered from `webglcontextrestored`; it is cleared on readiness, failure,
+   * teardown, tier-0 stop, and disposal.
+   */
+  let restorationBooting = false;
+
+  // Initialization generation counter. Every call to bootBackend() obtains a
+  // new, monotonically increasing generation. All asynchronous work belonging
+  // to an initialization attempt (deferred RAF callbacks, shader compilation,
+  // program linking, compile-queue polling) captures this generation and
+  // validates it before mutating renderer state. Stale generations can never
+  // publish readiness or modify active renderer state.
+  let initGeneration = 0;
+  // Latest quality selection made while an asynchronous boot is in flight.
+  // It is applied once only if that exact generation reaches readiness, and
+  // is discarded by teardown, context loss, boot failure, or a newer boot.
+  let pendingQuality: { generation: number; choice: QualityChoice } | null = null;
+
+  function takePendingQuality(generation: number): QualityChoice | null {
+    const pending = pendingQuality;
+    pendingQuality = null;
+    if (!pending || pending.generation !== generation) return null;
+    return pending.choice;
+  }
+
+  function isGenerationCurrent(generation: number): boolean {
+    return generation === initGeneration;
+  }
+
+  // Explicit recovery eligibility for a quality request. Context loss is
+  // intentionally excluded even though it uses the terminal 'failed'
+  // lifecycle: only webglcontextrestored may start recovery from that state.
+  function canRecoverWithQualityRequest(): boolean {
+    if (state.disposed || state.contextLost) return false;
+    if (state.lifecycle === 'initializing' || state.lifecycle === 'ready') return false;
+    return state.stoppedByQuality || state.recoverableFailure;
+  }
+
+  function deleteShaderSafely(g: WebGL2RenderingContext, shader: WebGLShader | null): void {
+    if (!shader) return;
+    try {
+      g.deleteShader(shader);
+    } catch { }
+  }
+  function deleteProgramSafely(g: WebGL2RenderingContext, program: WebGLProgram | null): void {
+    if (!program) return;
+    try {
+      g.deleteProgram(program);
+    } catch { }
+  }
+  function deleteVertexArraySafely(g: WebGL2RenderingContext, vao: WebGLVertexArrayObject | null): void {
+    if (!vao) return;
+    try {
+      g.deleteVertexArray(vao);
+    } catch { }
+  }
+  function deleteTextureSafely(g: WebGL2RenderingContext, texture: WebGLTexture | null): void {
+    if (!texture) return;
+    try {
+      g.deleteTexture(texture);
+    } catch { }
+  }
+  function deleteQuerySafely(g: WebGL2RenderingContext, query: WebGLQuery | null): void {
+    if (!query) return;
+    try {
+      g.deleteQuery(query);
+    } catch { }
+  }
+  function destroyParticlesSafely(g: WebGL2RenderingContext, p: Particles | null): void {
+    if (!p) return;
+    try {
+      destroyParticles(g, p);
+    } catch { }
+  }
+
+  // Non-blocking shader compilation via KHR_parallel_shader_compile.
+  // When the extension is available, compileShader/buildProgram submit work
+  // to the GPU and return immediately; completion is polled via RAF (never a
+  // busy loop). When unavailable, the existing blocking path is used.
+  let compileRafId = 0;
+  let compileCancelled = false;
+  let shaderCompileMode: 'parallel' | 'blocking' = 'blocking';
+  interface PendingCompile {
+    kind: 'shader' | 'program';
+    object: WebGLShader | WebGLProgram;
+    ext: any | null;
+    generation: number;
+    resolve: () => void;
+    reject: (err: Error) => void;
+  }
+  let pendingCompiles: PendingCompile[] = [];
+
+  // Single entry point for a new boot generation's compilation lifecycle.
+  // Only the current generation may clear cancellation, cancel the previous
+  // poller and reject any leftover queue entries. Stale callers are ignored.
+  function beginBootGeneration(generation: number): void {
+    if (!isGenerationCurrent(generation)) return;
+    cancelAnimationFrame(compileRafId);
+    compileRafId = 0;
+    const superseded = pendingCompiles;
+    pendingCompiles = [];
+    superseded.forEach((p) => p.reject(new Error('superseded by newer initialization generation')));
+    compileCancelled = false;
+  }
+
+  function flushCompileQueue(): void {
+    if (compileCancelled || pendingCompiles.length === 0) {
+      compileRafId = 0;
+      return;
+    }
+
+    const g = gl;
+    if (!g) {
+      compileCancelled = true;
+      const toReject = [...pendingCompiles];
+      pendingCompiles = [];
+      toReject.forEach((p) => p.reject(new Error('WebGL context lost during compilation')));
+      compileRafId = 0;
+      return;
+    }
+
+    const batch = pendingCompiles;
+    pendingCompiles = [];
+    compileRafId = 0;
+    const remaining: PendingCompile[] = [];
+
+    for (const item of batch) {
+      // Reject entries belonging to a stale initialization generation.
+      if (!isGenerationCurrent(item.generation)) {
+        item.reject(new Error('stale initialization generation'));
+        continue;
+      }
+
+      let ready: boolean;
+      try {
+        if (item.kind === 'shader') {
+          ready = item.ext
+            ? g.getShaderParameter(item.object as WebGLShader, item.ext.COMPLETION_STATUS_KHR)
+            : true;
+        } else {
+          ready = item.ext
+            ? g.getProgramParameter(item.object as WebGLProgram, item.ext.COMPLETION_STATUS_KHR)
+            : true;
+        }
+      } catch {
+        // Context lost during readiness check — keep for next poll.
+        remaining.push(item);
+        continue;
+      }
+
+      if (ready) {
+        try {
+          if (item.kind === 'shader') {
+            const status = g.getShaderParameter(item.object as WebGLShader, g.COMPILE_STATUS);
+            if (!status) {
+              const log = g.getShaderInfoLog(item.object as WebGLShader) || 'unknown compile error';
+              // The pending entry owns cancellation/failure cleanup so the
+              // shader is deleted exactly once.
+              item.reject(new Error(`shader compile failed: ${log}`));
+            } else {
+              item.resolve();
+            }
+          } else {
+            const status = g.getProgramParameter(item.object as WebGLProgram, g.LINK_STATUS);
+            if (!status) {
+              const log = g.getProgramInfoLog(item.object as WebGLProgram) || 'unknown link error';
+              item.reject(new Error(`program link failed: ${log}`));
+            } else {
+              item.resolve();
+            }
+          }
+        } catch (err) {
+          item.reject(err as Error);
+        }
+      } else {
+        remaining.push(item);
+      }
+    }
+
+    pendingCompiles = remaining;
+
+    if (pendingCompiles.length > 0 && !compileCancelled) {
+      try {
+        compileRafId = requestAnimationFrame(flushCompileQueue);
+      } catch (error) {
+        const toReject = pendingCompiles;
+        pendingCompiles = [];
+        toReject.forEach((p) => p.reject(error instanceof Error ? error : new Error(String(error))));
+      }
+    } else {
+      compileRafId = 0;
+    }
+  }
 
   const avgDelta = () => frameDeltas.reduce((a, b) => a + b, 0) / (frameDeltas.length || 1);
   const emit = (type: FxEventType, payload: FxEvent) => {
@@ -241,35 +470,184 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     gl.uniform1i(particles.u.uFormationDetail, formation.detail);
   }
 
-  function compileShader(type: number, source: string): WebGLShader {
-    const shader = gl!.createShader(type);
-    if (!shader) throw new Error('shader creation failed');
-    gl!.shaderSource(shader, source);
-    gl!.compileShader(shader);
-    if (!gl!.getShaderParameter(shader, gl!.COMPILE_STATUS)) {
-      const log = gl!.getShaderInfoLog(shader) || 'unknown compile error';
-      gl!.deleteShader(shader);
-      throw new Error(`shader compile failed: ${log}`);
-    }
-    return shader;
-  }
-  function buildProgram(): WebGLProgram {
+  async function compileShader(type: number, source: string): Promise<WebGLShader> {
     const g = gl!;
-    const vert = compileShader(g.VERTEX_SHADER, atmosphereVertexSource);
-    const frag = compileShader(g.FRAGMENT_SHADER, atmosphereFragmentSource);
-    const linked = g.createProgram();
-    if (!linked) throw new Error('program creation failed');
-    g.attachShader(linked, vert);
-    g.attachShader(linked, frag);
-    g.linkProgram(linked);
-    g.deleteShader(vert);
-    g.deleteShader(frag);
-    if (!g.getProgramParameter(linked, g.LINK_STATUS)) {
-      const log = g.getProgramInfoLog(linked) || 'unknown link error';
-      g.deleteProgram(linked);
-      throw new Error(`program link failed: ${log}`);
+    // Capture the current initialization generation so stale compile
+    // completions can be detected by the RAF poller.
+    const generation = initGeneration;
+    if (!isGenerationCurrent(generation)) {
+      throw new Error('stale initialization generation');
     }
-    return linked;
+    const shader = g.createShader(type);
+    if (!shader) throw new Error('shader creation failed');
+    let ownedShader: WebGLShader | null = shader;
+    const releaseShader = (): void => {
+      if (!ownedShader) return;
+      const doomed = ownedShader;
+      ownedShader = null;
+      deleteShaderSafely(g, doomed);
+    };
+    try {
+      g.shaderSource(shader, source);
+      g.compileShader(shader);
+
+      const ext = g.getExtension('KHR_parallel_shader_compile');
+      if (ext) shaderCompileMode = 'parallel';
+
+      if (!ext) {
+        // Fallback: existing blocking path (extension unavailable)
+        if (!g.getShaderParameter(shader, g.COMPILE_STATUS)) {
+          const log = g.getShaderInfoLog(shader) || 'unknown compile error';
+          throw new Error(`shader compile failed: ${log}`);
+        }
+        ownedShader = null;
+        return shader;
+      }
+
+      // Extension available: non-blocking submission, poll completion via RAF
+      return await new Promise<WebGLShader>((resolve, reject) => {
+        let settled = false;
+        const fail = (err: Error): void => {
+          if (settled) return;
+          settled = true;
+          const idx = pendingCompiles.indexOf(pending);
+          if (idx !== -1) pendingCompiles.splice(idx, 1);
+          releaseShader();
+          reject(err);
+        };
+        const pending: PendingCompile = {
+          kind: 'shader',
+          object: shader,
+          ext,
+          generation,
+          resolve: () => {
+            if (settled) return;
+            settled = true;
+            ownedShader = null;
+            resolve(shader);
+          },
+          reject: fail,
+        };
+        pendingCompiles.push(pending);
+        if (compileRafId === 0 && !compileCancelled && isGenerationCurrent(generation)) {
+          try {
+            compileRafId = requestAnimationFrame(flushCompileQueue);
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+      });
+    } catch (error) {
+      releaseShader();
+      throw error;
+    }
+  }
+
+  async function buildProgram(): Promise<WebGLProgram> {
+    const g = gl!;
+    // Capture the current initialization generation so stale link
+    // completions can be detected by the RAF poller.
+    const generation = initGeneration;
+    if (!isGenerationCurrent(generation)) {
+      throw new Error('stale initialization generation');
+    }
+
+    let vertexShader: WebGLShader | null = null;
+    let fragmentShader: WebGLShader | null = null;
+    let linkedProgram: WebGLProgram | null = null;
+    const releaseTempShaders = (): void => {
+      if (vertexShader) {
+        const doomed = vertexShader;
+        vertexShader = null;
+        deleteShaderSafely(g, doomed);
+      }
+      if (fragmentShader) {
+        const doomed = fragmentShader;
+        fragmentShader = null;
+        deleteShaderSafely(g, doomed);
+      }
+    };
+    const releaseAll = (): void => {
+      if (linkedProgram) {
+        const doomed = linkedProgram;
+        linkedProgram = null;
+        deleteProgramSafely(g, doomed);
+      }
+      releaseTempShaders();
+    };
+
+    try {
+      vertexShader = await compileShader(g.VERTEX_SHADER, atmosphereVertexSource);
+      if (!isGenerationCurrent(generation)) {
+        throw new Error('stale initialization generation');
+      }
+      fragmentShader = await compileShader(g.FRAGMENT_SHADER, atmosphereFragmentSource);
+      if (!isGenerationCurrent(generation)) {
+        throw new Error('stale initialization generation');
+      }
+
+      linkedProgram = g.createProgram();
+      if (!linkedProgram) throw new Error('program creation failed');
+      g.attachShader(linkedProgram, vertexShader);
+      g.attachShader(linkedProgram, fragmentShader);
+      g.linkProgram(linkedProgram);
+
+      const ext = g.getExtension('KHR_parallel_shader_compile');
+      if (ext) shaderCompileMode = 'parallel';
+
+      if (!ext) {
+        // Fallback: existing blocking path (extension unavailable)
+        if (!g.getProgramParameter(linkedProgram, g.LINK_STATUS)) {
+          const log = g.getProgramInfoLog(linkedProgram) || 'unknown link error';
+          throw new Error(`program link failed: ${log}`);
+        }
+        releaseTempShaders();
+        const programOut = linkedProgram;
+        linkedProgram = null;
+        return programOut;
+      }
+
+      // Extension available: non-blocking link, poll completion via RAF
+      return await new Promise<WebGLProgram>((resolve, reject) => {
+        let settled = false;
+        const fail = (err: Error): void => {
+          if (settled) return;
+          settled = true;
+          const idx = pendingCompiles.indexOf(pending);
+          if (idx !== -1) pendingCompiles.splice(idx, 1);
+          releaseAll();
+          reject(err);
+        };
+        const linkingProgram = linkedProgram!;
+        const pending: PendingCompile = {
+          kind: 'program',
+          object: linkingProgram,
+          ext,
+          generation,
+          resolve: () => {
+            if (settled) return;
+            settled = true;
+            // Temporary shaders are only needed until linking completes.
+            releaseTempShaders();
+            const programOut = linkedProgram!;
+            linkedProgram = null;
+            resolve(programOut);
+          },
+          reject: fail,
+        };
+        pendingCompiles.push(pending);
+        if (compileRafId === 0 && !compileCancelled && isGenerationCurrent(generation)) {
+          try {
+            compileRafId = requestAnimationFrame(flushCompileQueue);
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
+      });
+    } catch (error) {
+      releaseAll();
+      throw error;
+    }
   }
   function locateUniforms(): Record<string, WebGLUniformLocation | null> {
     const names = ['uTime', 'uResolution', 'uPointer', 'uWipe', 'uDeep', 'uFog', 'uGlow', 'uVein', 'uOctaves', 'uMode', 'uArtRect', 'uFormation', 'uFormationDetail'];
@@ -376,6 +754,18 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
   function teardownGl(lost?: 1): void {
     cancelAnimationFrame(rafId);
     rafId = 0;
+    cancelAnimationFrame(compileRafId);
+    compileRafId = 0;
+    compileCancelled = true;
+    pendingQuality = null;
+    restorationBooting = false;
+    // Invalidate the current initialization generation so that any pending
+    // asynchronous work (compile-queue polling, particle compilation) cannot
+    // publish readiness for this renderer instance.
+    initGeneration += 1;
+    const toReject = [...pendingCompiles];
+    pendingCompiles = [];
+    toReject.forEach((p) => p.reject(new Error('renderer disposed or context lost during compilation')));
     running = false;
     frameCount = 0;
     frameDeltas.length = 0;
@@ -383,15 +773,19 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     deactivateFormationPointer();
     formPtrW.x = NEUTRAL_FORMATION_POINTER.x;
     formPtrW.y = NEUTRAL_FORMATION_POINTER.y;
-    gpuQuery = null;
-    gpuMsSmoothed = null;
     if (gl && !lost) {
       const g = gl;
-      if (particles) destroyParticles(g, particles);
-      if (program) g.deleteProgram(program);
-      if (vao) g.deleteVertexArray(vao);
-      if (artTex) g.deleteTexture(artTex);
+      // Query handles belong to the current context. Delete on an intact
+      // context; when the context is lost the handle is simply abandoned.
+      deleteQuerySafely(g, gpuQuery);
+      destroyParticlesSafely(g, particles);
+      deleteProgramSafely(g, program);
+      deleteVertexArraySafely(g, vao);
+      deleteTextureSafely(g, artTex);
     }
+    gpuQuery = null;
+    gpuTimerExt = null;
+    gpuMsSmoothed = null;
     particles = null;
     particleCount = 0;
     program = null;
@@ -471,8 +865,18 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
   function onPageHide(): void {
     dispose();
   }
+  function releaseContextListeners(): void {
+    const off = contextOff;
+    contextOff = null;
+    contextCanvas = null;
+    if (!off) return;
+    try {
+      off();
+    } catch { }
+  }
   function hookContext(c: HTMLCanvasElement): void {
-    if (contextOff) return;
+    if (contextOff && contextCanvas === c) return;
+    releaseContextListeners();
     const add = (n: string, f: (e: Event) => void) => (c.addEventListener(n, f), () => c.removeEventListener(n, f));
     const a = add('webglcontextlost', onContextLost);
     const b = add('webglcontextrestored', onContextRestored);
@@ -480,19 +884,52 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       a();
       b();
     };
+    contextCanvas = c;
   }
   function onContextLost(event: Event): void {
     event.preventDefault();
+    if (state.contextLost) return;
     teardownGl(1);
     detachAll();
-    if (state.quality !== 'tier0') state.initialized = false;
+    state.contextLost = true;
+    state.recoverableFailure = false;
+    state.stoppedByQuality = false;
+    state.lifecycle = 'failed';
+    state.initialized = false;
     canvasEl?.classList.remove('fx-canvas--live');
     activateCssFallback('context-lost');
     emit('tierchange', { tier: 'tier0', reason: 'context-lost' });
   }
   function onContextRestored(): void {
-    if (state.disposed || state.quality === 'tier0') return;
-    state.initialized = true;
+    // Disposal is terminal: a restoration event must not mutate lifecycle,
+    // fallback, or GPU state after dispose().
+    if (state.disposed) return;
+    if (!state.contextLost) {
+      // A restoration event is only meaningful after context loss. The one
+      // exception is a duplicate restoration while a restoration boot is
+      // still initializing: it supersedes that generation (2B.9G test-914).
+      // Healthy ready renders, fresh initialization, and quality recovery
+      // ignore spurious restoration events without starting a second boot.
+      if (!restorationBooting || state.lifecycle !== 'initializing') return;
+      void bootBackend('restored');
+      return;
+    }
+    // Restoration is the only path that leaves the context-lost state.
+    state.contextLost = false;
+    if (state.quality === 'tier0') {
+      // A tier-0 selection made while lost remains an intentional FX stop now
+      // that the context is restored; no context acquisition occurs.
+      restorationBooting = false;
+      releaseContextListeners();
+      state.lifecycle = 'idle';
+      state.initialized = false;
+      state.stoppedByQuality = true;
+      state.recoverableFailure = false;
+      activateCssFallback('fx-off');
+      emit('tierchange', { tier: 'tier0', reason: 'fx-off' });
+      return;
+    }
+    restorationBooting = true;
     void bootBackend('restored');
   }
   function measureRegionRect(el: HTMLElement): DOMRect | null {
@@ -738,6 +1175,12 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
         return;
       }
       if (gpuTimerExt && frameCount % 60 === 30) {
+        if (gpuQuery) {
+          // A query whose result never became available is still owned by
+          // this frame path; release it before allocating its successor.
+          deleteQuerySafely(g, gpuQuery);
+          gpuQuery = null;
+        }
         gpuQuery = g.createQuery();
         if (gpuQuery) g.beginQuery(gpuTimerExt.TIME_ELAPSED_EXT, gpuQuery);
       }
@@ -748,7 +1191,7 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
         const ns = g.getQueryParameter(gpuQuery, g.QUERY_RESULT) as number;
         const ms = ns / 1e6;
         gpuMsSmoothed = gpuMsSmoothed == null ? ms : gpuMsSmoothed * 0.75 + ms * 0.25;
-        g.deleteQuery(gpuQuery);
+        deleteQuerySafely(g, gpuQuery);
         gpuQuery = null;
       }
       const tSec = ((now - startSeconds) / 1000) % 3600;
@@ -884,79 +1327,7 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     });
     targetMutation.observe(document.body, { childList: true, subtree: true });
   }
-  async function bootBackend(reason = 'init'): Promise<InitializeResult> {
-    detachAll();
-    const tier = chooseTier();
-    if (tier === 'tier0') {
-      activateCssFallback('fx-off');
-      emit('tierchange', { tier: 'tier0', reason: 'fx-off' });
-      return { ok: true, tier: 'tier0', reason: 'fx-off' };
-    }
-    const canvas = canvasEl;
-    if (!canvas) {
-      activateCssFallback('no-canvas');
-      emit('tierchange', { tier: 'tier0', reason: 'no-canvas' });
-      return { ok: true, tier: 'tier0', reason: 'no-canvas' };
-    }
-    let context: WebGL2RenderingContext | null = null;
-    try {
-      context = canvas.getContext('webgl2', {
-        antialias: false,
-        depth: false,
-        stencil: false,
-        alpha: false,
-        powerPreference: 'high-performance',
-        failIfMajorPerformanceCaveat: false,
-      });
-    } catch (error) {
-      context = null;
-      console.warn('webgl2 context creation threw', error);
-    }
-    if (!context) {
-      activateCssFallback('webgl2-unavailable');
-      emit('tierchange', { tier: 'tier0', reason: 'webgl2-unavailable' });
-      return { ok: true, tier: 'tier0', reason: 'webgl2-unavailable' };
-    }
-    gl = context;
-    try {
-      program = buildProgram();
-      gl.useProgram(program);
-      vao = gl.createVertexArray();
-      gl.bindVertexArray(vao);
-      uniforms = locateUniforms();
-      if (ART) artInit();
-      gl.uniform2f(uniforms.uResolution, 1, 1);
-      gl.uniform1f(uniforms.uTime, 0);
-      gl.uniform2f(uniforms.uPointer, 0.5, 0.5);
-      gl.uniform1f(uniforms.uWipe, 1.0);
-      particles = createParticles(gl);
-      resetFormationPointer();
-      state.currentFormation = state.environment as FormationId;
-      applyEnvironment(environments[normalizeEnvironment(state.environment)] ?? environments.jin);
-      gl.useProgram(program);
-      gl.uniform1i(uniforms.uFormation, FORMATION_INDEX[state.currentFormation]);
-      gl.uniform1i(uniforms.uFormationDetail, 1);
-      applyTierCaps(isCapTier(tier as EntryTier) ? (tier as CapTier) : 'tier2');
-      gpuTimerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerExt | null;
-    } catch (error) {
-      console.error('fx backend init failed; Tier 0 engaged', error);
-      teardownGl();
-      detachAll();
-      state.initialized = false;
-      activateCssFallback('shader-error');
-      emit('error', { reason: 'shader-error', message: String((error as Error)?.message ?? error) });
-      emit('tierchange', { tier: 'tier0', reason: 'shader-error' });
-      return { ok: true, tier: 'tier0', reason: 'shader-error' };
-    }
-    hookContext(canvas);
-    window.addEventListener('resize', onWindowResize);
-    detach.push(() => window.removeEventListener('resize', onWindowResize));
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    detach.push(() => document.removeEventListener('visibilitychange', onVisibilityChange));
-    window.addEventListener('pagehide', onPageHide);
-    detach.push(() => window.removeEventListener('pagehide', onPageHide));
-    window.addEventListener('scroll', onScroll, { passive: true });
-    detach.push(() => window.removeEventListener('scroll', onScroll));
+  function hookPointer(): void {
     if (!window.matchMedia?.('(pointer: coarse)').matches) {
       const onPointerMove = (e: PointerEvent) => {
         state.pointer.x = e.clientX / window.innerWidth;
@@ -990,29 +1361,300 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
       window.addEventListener('scroll', onPointerNeutral, { passive: true });
       detach.push(() => window.removeEventListener('scroll', onPointerNeutral));
     }
-    try {
-      dprMedia = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      dprMedia.addEventListener?.('change', onDprChange);
-    } catch {
-      dprMedia = null;
+  }
+  async function bootBackend(reason = 'init'): Promise<InitializeResult> {
+    detachAll();
+    const generation = ++initGeneration;
+    beginBootGeneration(generation);
+    pendingQuality = null;
+    restorationBooting = reason === 'restored';
+    // Single lifecycle entry point for fresh initialization, context
+    // restoration, and quality recovery. Early returns below publish their
+    // own truthful terminal state; readiness is published only after every
+    // required boot step succeeds.
+    state.lifecycle = 'initializing';
+    state.initialized = true;
+    state.recoverableFailure = false;
+    const isCurrent = () => isGenerationCurrent(generation);
+    let selfInvalidated = false;
+    const staleResult = (): InitializeResult => ({
+      ok: true,
+      tier: 'tier0',
+      reason: 'stale-initialization',
+      shaderCompileMode,
+    });
+    const tier = chooseTier();
+    if (tier === 'tier0') {
+      // Intentional FX disable: not ready, no WebGL renderer exists, but a
+      // later explicit quality recovery is still allowed via stoppedByQuality.
+      restorationBooting = false;
+      releaseContextListeners();
+      state.lifecycle = 'idle';
+      state.initialized = false;
+      state.stoppedByQuality = true;
+      state.recoverableFailure = false;
+      activateCssFallback('fx-off');
+      emit('tierchange', { tier: 'tier0', reason: 'fx-off' });
+      return { ok: true, tier: 'tier0', reason: 'fx-off' };
     }
-    ensureHeroObserver();
-    watchVisibilityTarget();
-    // Initial artwork rectangle measurement (the image element is already in
-    // the DOM after React commits; a later load simply refreshes it again).
-    refreshArtRect();
-    startSeconds = performance.now();
-    canvas.classList.add('fx-canvas--live');
-    document.body.dataset.fx = 'webgl';
-    document.body.dataset.fxReason = state.entryTier;
-    state.stoppedByQuality = false;
-    if (state.heroVisible) startLoop();
-    emit('tierchange', { tier: state.entryTier, reason });
-    return { ok: true, tier: state.entryTier, reason };
+    const canvas = canvasEl;
+    if (!canvas) {
+      restorationBooting = false;
+      releaseContextListeners();
+      state.lifecycle = 'failed';
+      state.initialized = false;
+      state.stoppedByQuality = false;
+      state.recoverableFailure = true;
+      activateCssFallback('no-canvas');
+      emit('tierchange', { tier: 'tier0', reason: 'no-canvas' });
+      return { ok: true, tier: 'tier0', reason: 'no-canvas' };
+    }
+    let context: WebGL2RenderingContext | null = null;
+    try {
+      context = canvas.getContext('webgl2', {
+        antialias: false,
+        depth: false,
+        stencil: false,
+        alpha: false,
+        powerPreference: 'high-performance',
+        failIfMajorPerformanceCaveat: false,
+      });
+    } catch (error) {
+      context = null;
+      console.warn('webgl2 context creation threw', error);
+    }
+    if (!context) {
+      restorationBooting = false;
+      releaseContextListeners();
+      state.lifecycle = 'failed';
+      state.initialized = false;
+      state.stoppedByQuality = false;
+      state.recoverableFailure = true;
+      activateCssFallback('webgl2-unavailable');
+      emit('tierchange', { tier: 'tier0', reason: 'webgl2-unavailable' });
+      return { ok: true, tier: 'tier0', reason: 'webgl2-unavailable' };
+    }
+    gl = context;
+
+    let ownedProgram: WebGLProgram | null = null;
+    let ownedParticles: Particles | null = null;
+    const releaseOwnedResources = (): void => {
+      if (ownedParticles) {
+        const doomed = ownedParticles;
+        ownedParticles = null;
+        destroyParticlesSafely(context, doomed);
+      }
+      if (ownedProgram) {
+        const doomed = ownedProgram;
+        ownedProgram = null;
+        deleteProgramSafely(context, doomed);
+      }
+    };
+
+    try {
+      // Context listeners are installed immediately after a valid context is
+      // acquired and before any asynchronous compilation/linking/polling
+      // starts. Context loss during fresh initialization or quality recovery
+      // is therefore observed, invalidates this generation, and leaves the
+      // restoration listener owned by the lost renderer.
+      hookContext(canvas);
+
+      // Generation ownership and compilation cancellation were established
+      // synchronously at boot entry by ++initGeneration/beginBootGeneration.
+      // All asynchronous work started here validates this generation before
+      // mutating renderer state; stale generations can never publish readiness.
+
+      // Start both shader compilations in parallel (non-blocking submissions).
+      // Each returns a promise that resolves when COMPLETION_STATUS_KHR is true.
+      // Both promises are observed immediately via .catch() handlers so that
+      // a rejection in either branch is never an unhandled promise rejection.
+      const programPromise = buildProgram();
+      const particlesPromise = createParticles(context, isCurrent);
+
+      // Attach immediate rejection handlers to both branches. This guarantees
+      // that a rejection in either branch is observable immediately and never
+      // becomes an unhandled promise rejection.
+      let firstError: Error | null = null;
+      programPromise.catch((err) => { if (!firstError) firstError = err; });
+      particlesPromise.catch((err) => { if (!firstError) firstError = err; });
+
+      // Race to detect the first settlement immediately.
+      try {
+        await Promise.race([programPromise, particlesPromise]);
+      } catch (err) {
+        // First settlement was a rejection. Invalidate this attempt's
+        // generation so its sibling branch stops on its next poll, then drain
+        // both promises. Never invalidate a newer boot that superseded us.
+        if (isCurrent()) {
+          ++initGeneration;
+          selfInvalidated = true;
+        }
+        const settled = await Promise.allSettled([programPromise, particlesPromise]);
+        const settledProgram = settled[0] as PromiseSettledResult<WebGLProgram>;
+        const settledParticles = settled[1] as PromiseSettledResult<Particles>;
+        if (settledProgram.status === 'fulfilled') ownedProgram = settledProgram.value;
+        if (settledParticles.status === 'fulfilled') ownedParticles = settledParticles.value;
+        throw firstError || err;
+      }
+
+      // First settlement was a fulfillment. Wait for the other branch and
+      // check for any rejection.
+      const results = await Promise.allSettled([programPromise, particlesPromise]);
+      const programResult = results[0] as PromiseSettledResult<WebGLProgram>;
+      const particlesResult = results[1] as PromiseSettledResult<Particles>;
+
+      if (programResult.status === 'rejected') {
+        if (particlesResult.status === 'fulfilled') ownedParticles = particlesResult.value;
+        if (isCurrent()) {
+          ++initGeneration;
+          selfInvalidated = true;
+        }
+        throw programResult.reason;
+      }
+      if (particlesResult.status === 'rejected') {
+        if (programResult.status === 'fulfilled') ownedProgram = programResult.value;
+        if (isCurrent()) {
+          ++initGeneration;
+          selfInvalidated = true;
+        }
+        throw particlesResult.reason;
+      }
+
+      ownedProgram = programResult.value;
+      ownedParticles = particlesResult.value;
+      if (!isCurrent()) {
+        // A newer initialization invalidated this generation while we were
+        // waiting. Release local GPU resources without touching shared state.
+        releaseOwnedResources();
+        return staleResult();
+      }
+
+      // Resolve the latest quality selection exactly once, before publishing
+      // any tier state for this boot. A selection made during initialization
+      // is honored only by the generation that owns this boot.
+      const pendingChoice = takePendingQuality(generation);
+      const requestedTier: QualityChoice =
+        pendingChoice === null
+          ? tier
+          : pendingChoice === 'auto'
+            ? chooseTier()
+            : pendingChoice;
+      if (requestedTier === 'tier0') {
+        // Auto resolution can select tier 0 (for example ?fx=off). Discard
+        // the local resources without publishing WebGL readiness and keep
+        // the explicit-stop recovery path available.
+        releaseOwnedResources();
+        teardownGl();
+        releaseContextListeners();
+        state.lifecycle = 'idle';
+        state.initialized = false;
+        state.stoppedByQuality = true;
+        state.recoverableFailure = false;
+        activateCssFallback('fx-off');
+        emit('tierchange', { tier: 'tier0', reason: 'fx-off' });
+        return { ok: true, tier: 'tier0', reason: 'fx-off' };
+      }
+      const requestedCap: CapTier = isCapTier(requestedTier as EntryTier)
+        ? (requestedTier as CapTier)
+        : 'tier2';
+
+      // Transfer ownership to renderer state only after confirming this
+      // generation is still current.
+      program = programResult.value;
+      particles = particlesResult.value;
+      ownedProgram = null;
+      ownedParticles = null;
+
+      gl.useProgram(program);
+      vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      uniforms = locateUniforms();
+      if (ART) artInit();
+      gl.uniform2f(uniforms.uResolution, 1, 1);
+      gl.uniform1f(uniforms.uTime, 0);
+      gl.uniform2f(uniforms.uPointer, 0.5, 0.5);
+      gl.uniform1f(uniforms.uWipe, 1.0);
+
+      resetFormationPointer();
+      state.currentFormation = state.environment as FormationId;
+      applyEnvironment(environments[normalizeEnvironment(state.environment)] ?? environments.jin);
+      gl.useProgram(program);
+      gl.uniform1i(uniforms.uFormation, FORMATION_INDEX[state.currentFormation]);
+      gl.uniform1i(uniforms.uFormationDetail, 1);
+      applyTierCaps(requestedCap);
+      gpuTimerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2') as TimerExt | null;
+
+      window.addEventListener('resize', onWindowResize);
+      detach.push(() => window.removeEventListener('resize', onWindowResize));
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      detach.push(() => document.removeEventListener('visibilitychange', onVisibilityChange));
+      window.addEventListener('pagehide', onPageHide);
+      detach.push(() => window.removeEventListener('pagehide', onPageHide));
+      window.addEventListener('scroll', onScroll, { passive: true });
+      detach.push(() => window.removeEventListener('scroll', onScroll));
+      hookPointer();
+      try {
+        dprMedia = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+        dprMedia.addEventListener?.('change', onDprChange);
+      } catch {
+        dprMedia = null;
+      }
+      ensureHeroObserver();
+      watchVisibilityTarget();
+      // Initial artwork rectangle measurement (the image element is already in
+      // the DOM after React commits; a later load simply refreshes it again).
+      refreshArtRect();
+      startSeconds = performance.now();
+      canvas.classList.add('fx-canvas--live');
+      document.body.dataset.fx = 'webgl';
+      document.body.dataset.fxReason = state.entryTier;
+      state.stoppedByQuality = false;
+      state.recoverableFailure = false;
+      state.contextLost = false;
+      restorationBooting = false;
+      if (state.heroVisible) startLoop();
+      // Publication of readiness only happens after all init work succeeds.
+      state.lifecycle = 'ready';
+      state.initialized = true;
+      emit('tierchange', { tier: state.entryTier, reason });
+      return { ok: true, tier: state.entryTier, reason, shaderCompileMode };
+    } catch (error) {
+      releaseOwnedResources();
+      const ownsFailure =
+        isCurrent() || (selfInvalidated && initGeneration === generation + 1);
+      if (!ownsFailure) {
+        // A newer initialization (or teardown/context loss) superseded this
+        // attempt. Do not tear down current state or overwrite newer lifecycle.
+        return staleResult();
+      }
+      console.error('fx backend init failed; Tier 0 engaged', error);
+      pendingQuality = null;
+      teardownGl();
+      detachAll();
+      releaseContextListeners();
+      canvasEl?.classList.remove('fx-canvas--live');
+      state.lifecycle = 'failed';
+      state.initialized = false;
+      state.stoppedByQuality = false;
+      state.recoverableFailure = true;
+      state.contextLost = false;
+      activateCssFallback('shader-error');
+      emit('error', { reason: 'shader-error', message: String((error as Error)?.message ?? error) });
+      emit('tierchange', { tier: 'tier0', reason: 'shader-error' });
+      return { ok: true, tier: 'tier0', reason: 'shader-error' };
+    }
   }
   async function initialize(canvas?: HTMLCanvasElement | null): Promise<InitializeResult> {
-    if (state.initialized) {
+    // Only an idle or failed renderer can start a new initialization.
+    // A disposed renderer can also re-initialize (dispose sets lifecycle to
+    // 'disposed', which is treated as reusable).
+    if (state.lifecycle === 'ready' || state.lifecycle === 'initializing') {
       return { ok: true, tier: state.entryTier, reason: 'already-initialized' };
+    }
+    if (state.contextLost) {
+      // Context loss is restoration-only; do not acquire a context before the
+      // canvas dispatches webglcontextrestored.
+      return { ok: true, tier: 'tier0', reason: 'context-lost' };
     }
     state.disposed = false;
     canvasEl = canvas ?? (document.getElementById('fx') as HTMLCanvasElement | null);
@@ -1024,12 +1666,16 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     }
     const reduced = isReducedMotion();
     if (reduced) {
+      state.lifecycle = 'ready';
       state.initialized = true;
+      state.stoppedByQuality = false;
+      state.recoverableFailure = false;
       activateCssFallback('reduced-motion');
       emit('tierchange', { tier: 'tier0', reason: 'reduced-motion' });
       return { ok: true, tier: 'tier0', reason: 'reduced-motion' };
     }
-    state.initialized = true;
+    // bootBackend publishes lifecycle='initializing' for every legitimate
+    // boot path (fresh init, restoration, and quality recovery).
     return bootBackend('init');
   }
   function setEnvironment(id: string): CharacterId {
@@ -1095,27 +1741,54 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     if (!QUALITY_VALUES.includes(tier as QualityChoice)) tier = 'auto';
     const choice = tier as QualityChoice;
     state.quality = choice;
+    // Disposal is terminal for GPU/DOM/listener/recovery state. Keep the
+    // stored preference so a documented explicit initialize() after dispose
+    // can honor it, but never mutate disposed fallback/lifecycle or acquire
+    // work from a quality request. (`state.disposed` is also true before the
+    // first initialize(), so the terminal check keys on the published
+    // lifecycle to avoid changing fresh-renderer behavior.)
+    if (state.lifecycle === 'disposed') return;
+    if (state.contextLost) {
+      // Keep the latest preference for restoration, but never acquire a
+      // context, schedule compile work, or overwrite the context-lost CSS
+      // fallback while the context is lost.
+      pendingQuality = null;
+      state.stoppedByQuality = choice === 'tier0';
+      return;
+    }
     if (choice === 'tier0') {
       teardownGl();
       detachAll();
+      releaseContextListeners();
+      state.lifecycle = 'idle';
       state.initialized = false;
       state.stoppedByQuality = true;
+      state.recoverableFailure = false;
       document.body.dataset.fx = 'css';
       document.body.dataset.fxReason = 'fx-off';
       canvasEl?.classList.remove('fx-canvas--live');
       emit('tierchange', { tier: 'tier0', reason: 'fx-off' });
       return;
     }
+    if (state.lifecycle === 'initializing') {
+      // A boot is in flight: preserve the newest selection without touching
+      // the not-yet-published tier state or starting a competing generation.
+      // It is applied only if this same boot generation reaches readiness.
+      pendingQuality = { generation: initGeneration, choice };
+      return;
+    }
     if (choice !== 'auto' && !gl) {
-      // Recover from an explicit tier-0 stop as well as from a normal
-      // initialized state; bootBackend handles every failure mode (no canvas,
-      // no WebGL2, shader error) by falling back to CSS.
-      if (!state.disposed && (state.initialized || state.stoppedByQuality)) void bootBackend('quality');
+      // Recover only from an explicit tier-0 stop or a terminal failure that
+      // is explicitly eligible. Context loss is excluded above and waits for
+      // webglcontextrestored.
+      if (canRecoverWithQualityRequest()) void bootBackend('quality');
       return;
     }
     if (choice !== 'auto' && gl) {
-      applyTierCaps(choice as CapTier);
-      frameDeltas.length = 0;
+      if (uniforms && program) {
+        applyTierCaps(choice as CapTier);
+        frameDeltas.length = 0;
+      }
     }
   }
   function resize(): void {
@@ -1123,12 +1796,14 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
   }
   function dispose(): void {
     state.disposed = true;
+    state.lifecycle = 'disposed';
     teardownGl();
     detachAll();
-    contextOff?.();
-    contextOff = null;
+    releaseContextListeners();
     state.initialized = false;
     state.stoppedByQuality = false;
+    state.recoverableFailure = false;
+    state.contextLost = false;
     document.body.dataset.fx = 'css';
     document.body.dataset.fxReason = 'disposed';
     canvasEl?.classList.remove('fx-canvas--live');
@@ -1142,5 +1817,6 @@ const formationDetailForTier = (tier: EntryTier): 'tier1' | 'tier2' | 'tier3' | 
     resize,
     dispose,
     on,
+    getShaderCompileMode: () => shaderCompileMode,
   };
 }

@@ -101,10 +101,13 @@ test('setQuality recovers the backend from an explicit tier-0 stop', () => {
     'the tier-0 branch must record that the owner stopped the backend',
   );
   assert.ok(
-    setQuality.includes(
-      'if (!state.disposed && (state.initialized || state.stoppedByQuality)) void bootBackend(\'quality\');',
-    ),
-    'an explicit quality request must boot after a tier-0 stop',
+    setQuality.includes("if (canRecoverWithQualityRequest()) void bootBackend('quality');"),
+    'an explicit quality request must go through the recovery-eligibility check and boot',
+  );
+  const recover = extractFunction('canRecoverWithQualityRequest');
+  assert.ok(
+    recover.includes('return state.stoppedByQuality || state.recoverableFailure;'),
+    'recovery eligibility must cover an explicit tier-0 stop and recoverable fallback failures',
   );
   const bootBackend = extractFunction('bootBackend');
   assert.ok(
@@ -118,14 +121,50 @@ test('setQuality recovers the backend from an explicit tier-0 stop', () => {
   );
 });
 
-test('context loss still cannot be resurrected by setQuality alone', () => {
-  // The recovery flag is only ever set by an explicit tier-0 request, so the
-  // context-lost path (initialized=false, stoppedByQuality=false) keeps its
-  // original behaviour: wait for webglcontextrestored.
+test('context loss cannot be resurrected by setQuality alone', () => {
+  // Context loss is restoration-only: onContextLost sets contextLost and clears
+  // both recovery flags, and canRecoverWithQualityRequest rejects contextLost.
+  // The setQuality branch must return before any boot attempt.
+  const onContextLost = extractFunction('onContextLost');
+  assert.ok(
+    onContextLost.includes('state.contextLost = true;'),
+    'onContextLost must mark the restoration-only context-lost state',
+  );
+  assert.ok(
+    onContextLost.includes('state.stoppedByQuality = false;'),
+    'onContextLost must not mark an explicit tier-0 recovery stop',
+  );
+  assert.ok(
+    onContextLost.includes('state.recoverableFailure = false;'),
+    'onContextLost must not mark a recoverable initialization failure',
+  );
+  assert.ok(
+    !/stoppedByQuality\s*=\s*true/.test(onContextLost) &&
+      !/recoverableFailure\s*=\s*true/.test(onContextLost),
+    'onContextLost must not grant quality-request recovery eligibility',
+  );
+  const recover = extractFunction('canRecoverWithQualityRequest');
+  assert.ok(
+    recover.includes('if (state.disposed || state.contextLost) return false;'),
+    'recovery eligibility must exclude context loss',
+  );
+  assert.ok(
+    recover.includes("state.lifecycle === 'initializing' || state.lifecycle === 'ready'"),
+    'recovery eligibility must not duplicate an in-flight or ready boot',
+  );
   const setQuality = extractFunction('setQuality');
   assert.ok(
-    !/onContextLost[\s\S]{0,400}stoppedByQuality/.test(source),
-    'onContextLost must not set the recovery flag',
+    setQuality.includes('if (state.contextLost) {'),
+    'setQuality must stop before recovery attempts while context is lost',
   );
-  assert.ok(setQuality.includes('state.stoppedByQuality = true;'), 'flag set only in setQuality tier0');
+  assert.ok(
+    setQuality.includes('pendingQuality = null;') &&
+      setQuality.includes('state.stoppedByQuality = choice === \'tier0\';'),
+    'quality changes while lost must not leak pending state into restoration',
+  );
+  assert.ok(
+    setQuality.indexOf('if (state.contextLost) {') <
+      setQuality.indexOf("if (canRecoverWithQualityRequest()) void bootBackend('quality');"),
+    'context-loss guard must run before quality recovery eligibility',
+  );
 });
